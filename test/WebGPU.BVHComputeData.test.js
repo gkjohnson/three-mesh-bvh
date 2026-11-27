@@ -1,12 +1,15 @@
 import {
+	BatchedMesh,
 	Bone,
 	BoxGeometry,
 	BufferAttribute,
 	BufferGeometry,
 	Float16BufferAttribute,
+	InstancedMesh,
 	InterleavedBuffer,
 	InterleavedBufferAttribute,
 	Mesh,
+	MeshBasicMaterial,
 	REVISION,
 	Skeleton,
 	SkinnedMesh,
@@ -24,7 +27,8 @@ import {
 } from '../src/webgpu/utils/packBVHBufferUtils.js';
 import { BYTES_PER_NODE, UINT32_PER_NODE } from '../src/core/Constants.js';
 import { IS_LEAF } from '../src/core/utils/nodeBufferUtils.js';
-import { MeshBVH } from '../src/index.js';
+import { CENTER, computeBatchedBoundsTree, MeshBVH, ObjectBVH } from '../src/index.js';
+import { runTestMatrix } from './utils.js';
 
 const attributes = {
 	position: 'vec4f',
@@ -515,6 +519,113 @@ describe.skipIf( ! IS_REVISION_185 )( 'BVHComputeData', () => {
 
 	} );
 
+	it( 'accepts a MeshBVH and packs it without rebuilding it.', async () => {
+
+		const geometry = createGeometry();
+		const bvh = new MeshBVH( geometry );
+		const data = new BVHComputeData( bvh );
+		const getBVH = vi.spyOn( data, 'getBVH' );
+		await data.update();
+
+		expect( data.getAllObjectInfo()[ 0 ].primitiveCount ).toBe( geometry.index.count / 3 );
+		getBVH.mock.results.forEach( result => expect( result.value ).toBe( bvh ) );
+
+	} );
+
+	it( 'throws for an unsupported object.', () => {
+
+		const bvh = new ObjectBVH( new Mesh( new BoxGeometry() ) );
+		expect( () => new BVHComputeData( bvh ) ).toThrow( 'BVHComputeData: Objects must be' );
+
+	} );
+
+	it( 'packs every instance of an InstancedMesh.', async () => {
+
+		const geometry = createGeometry();
+		const mesh = new InstancedMesh( geometry, new MeshBasicMaterial(), 3 );
+		const data = new BVHComputeData( mesh );
+		await data.update();
+
+		const info = data.getAllObjectInfo();
+		expect( info.map( ( { instanceId } ) => instanceId ).sort() ).toEqual( [ 0, 1, 2 ] );
+		info.forEach( ( { primitiveCount } ) => expect( primitiveCount ).toBe( geometry.index.count / 3 ) );
+
+	} );
+
+	// without "boundsTrees" a bvh is generated for each geometry
+	runTestMatrix( {
+		strategy: [ CENTER ],
+		boundsTrees: [ false, true ],
+		deleted: [ false, true ],
+	}, ( desc, { indirect, boundsTrees, deleted } ) => {
+
+		it( `packs every active instance of a BatchedMesh with { ${ desc } }.`, async () => {
+
+			const geometries = [ new BoxGeometry(), new TorusKnotGeometry( 1, 0.4, 40, 8 ) ];
+			const vertexCount = geometries.reduce( ( sum, { attributes } ) => sum + attributes.position.count, 0 );
+			const indexCount = geometries.reduce( ( sum, { index } ) => sum + index.count, 0 );
+			const mesh = new BatchedMesh( 4, vertexCount, indexCount, new MeshBasicMaterial() );
+			const ids = geometries.map( geometry => mesh.addGeometry( geometry ) );
+			[ 0, 1, 0, 1 ].forEach( i => mesh.addInstance( ids[ i ] ) );
+
+			if ( boundsTrees ) {
+
+				computeBatchedBoundsTree.call( mesh, - 1, { indirect } );
+
+			}
+
+			if ( deleted ) {
+
+				mesh.deleteInstance( 1 );
+
+			}
+
+			const data = new BVHComputeData( mesh, { attributes: { position: 'vec3f' } } );
+			await data.update();
+			data.updateTransforms();
+
+			const info = data.getAllObjectInfo();
+			expect( info.map( ( { instanceId } ) => instanceId ).sort() ).toEqual( deleted ? [ 0, 2, 3 ] : [ 0, 1, 2, 3 ] );
+			info.forEach( ( { instanceId, primitiveCount } ) => {
+
+				expect( primitiveCount ).toBe( geometries[ instanceId % 2 ].index.count / 3 );
+
+			} );
+
+		} );
+
+	} );
+
+	it( 'writes every field of the range in getBVH.', async () => {
+
+		const box = new BoxGeometry();
+		const batched = new BatchedMesh( 1, 2 * box.attributes.position.count, 2 * box.index.count, new MeshBasicMaterial() );
+		batched.addGeometry( box );
+		batched.addInstance( batched.addGeometry( box ) );
+
+		const mesh = new Mesh( box );
+		const data = new BVHComputeData( [ batched, mesh ], { attributes: { position: 'vec3f' } } );
+		const { getBVH } = data;
+		const ranges = [];
+		data.getBVH = ( object, instanceId, range ) => {
+
+			const bvh = getBVH.call( data, object, instanceId, range );
+			if ( object === mesh ) {
+
+				ranges.push( { ...range } );
+
+			}
+
+			return bvh;
+
+		};
+
+		await data.update();
+		expect( ranges.length ).toBeGreaterThan( 0 );
+		ranges.forEach( range => expect( range ).toMatchObject( { start: 0, count: 36, vertexStart: 0, vertexCount: 24 } ) );
+
+	} );
+
 	it( 'writes the buffers only for the latest of overlapping update calls.', async () => {
 
 		// "update" disposes the previous buffers right before writing new ones
@@ -522,6 +633,20 @@ describe.skipIf( ! IS_REVISION_185 )( 'BVHComputeData', () => {
 		const dispose = vi.spyOn( data, 'dispose' );
 		await Promise.all( [ data.update(), data.update() ] );
 		expect( dispose ).toHaveBeenCalledTimes( 1 );
+
+	} );
+
+	it( 'does not write the buffers when disposed during an update.', async () => {
+
+		const data = new BVHComputeData( new Mesh( new BoxGeometry() ), { attributes: { position: 'vec3f' } } );
+		const promise = data.update();
+		data.dispose();
+		await promise;
+		expect( data.getAllObjectInfo() ).toHaveLength( 0 );
+
+		// and can be updated again afterward
+		await data.update();
+		expect( data.getAllObjectInfo().length ).toBeGreaterThan( 0 );
 
 	} );
 

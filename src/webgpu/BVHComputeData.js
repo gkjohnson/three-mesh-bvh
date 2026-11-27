@@ -21,6 +21,7 @@ import { getClosestPointToPointFn } from './shapecastFns/getClosestPointToPointF
 import { SAH } from '../core/Constants.js';
 import { ClusteredBVH } from './ClusteredBVH.js';
 import { BVH_STACK_DEPTH } from './tsl/constants.js';
+import { forEachInstance } from '../utils/InstanceUtilities.js';
 
 // TODO: add ability to easily update a single matrix / scene rearrangement (partial update)
 // TODO: add material support w/ function to easily update material
@@ -64,6 +65,31 @@ function getTransformKey( compositeId, root ) {
 
 }
 
+// returns the Object3D to pack for a constructor input
+function toObject3D( item ) {
+
+	if ( item.isObject3D ) {
+
+		return item;
+
+	} else if ( item.isBufferGeometry ) {
+
+		return new Mesh( item );
+
+	} else if ( item instanceof GeometryBVH ) {
+
+		const mesh = new Mesh( item.geometry );
+		mesh.boundsTree = item;
+		return mesh;
+
+	} else {
+
+		throw new Error( 'BVHComputeData: Objects must be Object3D, BufferGeometry, or GeometryBVH instances.' );
+
+	}
+
+}
+
 /**
  * Where an object is packed in the storage buffers, as returned by `BVHComputeData.getObjectInfo` and
  * `BVHComputeData.getAllObjectInfo`.
@@ -71,7 +97,8 @@ function getTransformKey( compositeId, root ) {
  * @typedef {Object} ObjectInfo
  * @property {Object3D} object - The mesh.
  * @property {number} instanceId - Instance index (relevant for InstancedMesh / BatchedMesh).
- * @property {number} group - Index of the geometry group, each of which is packed as its own object.
+ * @property {number} group - Index of the BVH root, one per geometry group and each packed as its own object.
+ *   Always 0 for an indirect BVH, which has a single root.
  * @property {number} objectIndex - Index of the object's record in `storage.objects`. Hits report it as `objectIndex`.
  * @property {number} indexOffset - Where the index data of the object's geometry starts in `storage.geometry`,
  *   in 32-bit words. Shared by the objects of a geometry's groups.
@@ -128,7 +155,7 @@ export class BVHComputeData {
 	 * and `'4x16float'` stores four half floats in two words (colors) and unpacks to a `vec4f`.
 	 * @param {boolean} [options.autogenerateBvh=true]
 	 * When true, a {@link MeshBVH} is automatically built for any object that does not
-	 * already have `geometry.boundsTree` set.
+	 * already have `geometry.boundsTree` set, using the `SAH` split strategy for faster GPU traversal.
 	 */
 	constructor( objects, options = {} ) {
 
@@ -144,25 +171,7 @@ export class BVHComputeData {
 
 		}
 
-		objects = objects.map( item => {
-
-			if ( item.isObject3D ) {
-
-				return item;
-
-			} else if ( item.isBufferGeometry ) {
-
-				return new Mesh( item );
-
-			} else if ( item instanceof GeometryBVH ) {
-
-				const dummy = new Mesh();
-				dummy.geometry.boundsTree = item;
-				return dummy;
-
-			}
-
-		} );
+		objects = objects.map( toObject3D );
 
 		this._bvhCache = new Map();
 
@@ -227,25 +236,7 @@ export class BVHComputeData {
 
 		}
 
-		objects = objects.map( item => {
-
-			if ( item.isObject3D ) {
-
-				return item;
-
-			} else if ( item.isBufferGeometry ) {
-
-				return new Mesh( item );
-
-			} else if ( item instanceof GeometryBVH ) {
-
-				const dummy = new Mesh();
-				dummy.geometry.boundsTree = item;
-				return dummy;
-
-			}
-
-		} );
+		objects = objects.map( toObject3D );
 
 		const result = new Group();
 		result.children = objects;
@@ -267,7 +258,9 @@ export class BVHComputeData {
 	 * called as `( shape, splitAxis, node, frameOrigin, frameStep )`. The node's child bounds are 16 bit steps from
 	 * the frame, see `bvhDecodeBounds`.
 	 * @param {Function} options.intersectsBoundsFn - function node testing the shape against a BVH node's bounds.
-	 * @param {Function} options.intersectRangeFn - function node testing a leaf triangle range.
+	 * @param {Function} options.intersectRangeFn - function node testing a leaf triangle range, called with the shape,
+	 * the range's triangle offset and count, the "indexOffset" and "attributesOffset" of the geometry being traversed
+	 * to pass to `fns.getTriangleIndices` and `fns.getVertexPosition`, and the result.
 	 * Returns `NOT_INTERSECTED` (0), `INTERSECTED` (1), or `STOP_TRAVERSAL` (3, a hit that ends the entire traversal
 	 * after running `transformResultFn` and `resetShapeFn`). Boolean returns remain supported: false misses and true hits without stopping.
 	 * @param {Function|null} [options.transformShapeFn] - function node that transforms the shape into object local space.
@@ -306,22 +299,11 @@ export class BVHComputeData {
 
 			}
 
-			let instanceCount = 1;
-			if ( object.isInstancedMesh ) {
-
-				instanceCount = object.count;
-
-			} else if ( object.isBatchedMesh ) {
-
-				instanceCount = object.instanceCount;
-
-			}
-
-			for ( let instanceId = 0; instanceId < instanceCount; instanceId ++ ) {
+			forEachInstance( object, instanceId => {
 
 				promises.push( this.getBVH( object, instanceId, _range ) );
 
-			}
+			} );
 
 		} );
 
@@ -387,14 +369,14 @@ export class BVHComputeData {
 		let indexBufferLength = 0;
 		let attributesBufferLength = 0;
 
-		// per primitive (in final tree order): the { transformSlot, subtree } for its TLAS leaf. The
+		// per primitive (in final tree order): the { objectIndex, subtree } for its TLAS leaf. The
 		// leaf's node offset is resolved to the subtree's packed base once all subtrees are laid out.
 		const primitiveInfo = [];
 
 		// tracks the deepest packed cluster subtree for the traversal depth bound below
 		let maxSubtreeDepth = 0;
 
-		// the transform slots, derived from the same primitive buffer walk "updateTransforms" uses
+		// the object records, derived from the same primitive buffer walk "updateTransforms" uses
 		const transformMap = this._getTransformMap( bvh );
 
 		const { primitiveBuffer, primitiveBufferStride } = bvh;
@@ -456,7 +438,7 @@ export class BVHComputeData {
 
 			// nodeOffset is resolved to the subtree's packed base after the subtrees are laid out
 			primitiveInfo.push( {
-				transformSlot: transformMap.get( getTransformKey( compositeId, root ) ).slot,
+				objectIndex: transformMap.get( getTransformKey( compositeId, root ) ).objectIndex,
 				subtree,
 			} );
 
@@ -552,15 +534,15 @@ export class BVHComputeData {
 
 		// record what was packed for every object record, for "writeObjectRecord" and "getObjectInfo"
 		const packedObjects = [];
-		transformMap.forEach( ( { object, instanceId, root, slot } ) => {
+		transformMap.forEach( ( { object, instanceId, group, objectIndex } ) => {
 
-			packedObjects[ slot ] = { object, instanceId, root, data: null, primitiveRange: null };
+			packedObjects[ objectIndex ] = { object, instanceId, group, data: null, primitiveRange: null };
 
 		} );
 
 		primitiveInfo.forEach( info => {
 
-			packedObjects[ info.transformSlot ].data = info.subtree.data;
+			packedObjects[ info.objectIndex ].data = info.subtree.data;
 
 		} );
 
@@ -570,7 +552,7 @@ export class BVHComputeData {
 		_inverseMatrix.copy( bvh.matrixWorld ).invert();
 		transformMap.forEach( info => {
 
-			this.writeObjectRecord( info, _inverseMatrix, info.slot, transformArrayBuffer );
+			this.writeObjectRecord( info, _inverseMatrix, info.objectIndex, transformArrayBuffer );
 
 		} );
 
@@ -593,9 +575,9 @@ export class BVHComputeData {
 	}
 
 	/**
-	 * Refits the clustered BVH and rewrites every entry in the transform buffer from the objects'
+	 * Refits the clustered BVH and rewrites every record in `storage.objects` from the objects'
 	 * current world matrices. Call this when object transforms or visibility change but the scene
-	 * topology does not. The transform slots are derived from the clustered BVH's primitive buffer,
+	 * topology does not. The object indices are derived from the clustered BVH's primitive buffer,
 	 * so they match those written by {@link BVHComputeData#update}.
 	 */
 	updateTransforms() {
@@ -616,7 +598,7 @@ export class BVHComputeData {
 		_inverseMatrix.copy( bvh.matrixWorld ).invert();
 		this._getTransformMap( bvh ).forEach( info => {
 
-			this.writeObjectRecord( info, _inverseMatrix, info.slot, transformArrayBuffer );
+			this.writeObjectRecord( info, _inverseMatrix, info.objectIndex, transformArrayBuffer );
 
 		} );
 
@@ -630,7 +612,7 @@ export class BVHComputeData {
 	 * in a subclass to write additional per-object data (e.g. material index) into members added
 	 * after the base record's.
 	 *
-	 * @param {{object:Object3D,instanceId:number,compositeId:number,root:number,slot:number}} info - The object, its instance index, and the slot its record is written to.
+	 * @param {{object:Object3D,instanceId:number,compositeId:number,group:number,objectIndex:number}} info - The object, its instance index and group, and the index of its record, as in `ObjectInfo`.
 	 * @param {Matrix4} premultiplyMatrix - Matrix pre-multiplied onto the object's world matrix (usually the inverse TLAS root matrix).
 	 * @param {number} writeOffset - Index of the record to write into.
 	 * @param {ArrayBuffer} targetBuffer - Destination buffer.
@@ -687,7 +669,7 @@ export class BVHComputeData {
 	 *
 	 * @param {Object3D} object - The object to generate a BVH for.
 	 * @param {number} instanceId - Instance index (relevant for InstancedMesh / BatchedMesh).
-	 * @param {{start:number,count:number,vertexStart:number,vertexCount:number}} rangeTarget - Populated with the object's geometry range.
+	 * @param {{start:number,count:number,vertexStart:number,vertexCount:number}} rangeTarget - Populated with the object's geometry range. Every field must be written.
 	 * @returns {MeshBVH|SkinnedMeshBVH|null|Promise<MeshBVH|SkinnedMeshBVH|null>}
 	 * @note It may be called multiple times for the same object during an update and must be monotonic
 	 * over that period: the same promise while the BVH builds, then the built BVH.
@@ -701,14 +683,16 @@ export class BVHComputeData {
 
 			// this is a case where a mesh has morph targets and skinned meshes
 			const geometry = object.geometry;
+			rangeTarget.start = 0;
 			rangeTarget.count = geometry.index ? geometry.index.count : geometry.attributes.position.count;
+			rangeTarget.vertexStart = 0;
 			rangeTarget.vertexCount = geometry.attributes.position.count;
 			bvh = object.boundsTree || null;
 
 			if ( bvh === null && autogenerateBvh ) {
 
 				const id = object.uuid;
-				bvh = _bvhCache.get( id ) || new SkinnedMeshBVH( object );
+				bvh = _bvhCache.get( id ) || new SkinnedMeshBVH( object, { strategy: SAH } );
 				_bvhCache.set( id, bvh );
 
 			}
@@ -718,12 +702,12 @@ export class BVHComputeData {
 			const geometryId = object.getGeometryIdAt( instanceId );
 			const range = object.getGeometryRangeAt( geometryId );
 			Object.assign( rangeTarget, range );
-			bvh = object.boundsTrees[ geometryId ] || null;
+			bvh = object.boundsTrees?.[ geometryId ] || null;
 
 			if ( bvh === null && autogenerateBvh ) {
 
 				const id = `batched_${ object.geometry.uuid }_${ range.start }_${ range.count }`;
-				bvh = _bvhCache.get( id ) || new MeshBVH( object.geometry, { range: { ...rangeTarget } } );
+				bvh = _bvhCache.get( id ) || new MeshBVH( object.geometry, { strategy: SAH, range: { ...rangeTarget } } );
 				_bvhCache.set( id, bvh );
 
 			}
@@ -731,14 +715,16 @@ export class BVHComputeData {
 		} else {
 
 			const geometry = object.geometry;
+			rangeTarget.start = 0;
 			rangeTarget.count = geometry.index ? geometry.index.count : geometry.attributes.position.count;
+			rangeTarget.vertexStart = 0;
 			rangeTarget.vertexCount = geometry.attributes.position.count;
 			bvh = object.geometry.boundsTree || null;
 
 			if ( bvh === null && autogenerateBvh ) {
 
 				const id = geometry.uuid;
-				bvh = _bvhCache.get( id ) || new MeshBVH( geometry );
+				bvh = _bvhCache.get( id ) || new MeshBVH( geometry, { strategy: SAH } );
 				_bvhCache.set( id, bvh );
 
 			}
@@ -754,14 +740,14 @@ export class BVHComputeData {
 	 *
 	 * @param {Object3D} object - The mesh.
 	 * @param {number} [instanceId=0] - Instance index (relevant for InstancedMesh / BatchedMesh).
-	 * @param {number} [group=0] - Index of the geometry group, each of which is packed as its own object.
+	 * @param {number} [group=0] - Index of the BVH root, one per geometry group and each packed as its own object.
 	 * @returns {ObjectInfo|null}
 	 */
 	getObjectInfo( object, instanceId = 0, group = 0 ) {
 
 		const objectIndex = this._packedObjects.findIndex( packed => {
 
-			return packed.object === object && packed.instanceId === instanceId && packed.root === group;
+			return packed.object === object && packed.instanceId === instanceId && packed.group === group;
 
 		} );
 
@@ -789,11 +775,11 @@ export class BVHComputeData {
 	_getObjectInfoAt( objectIndex ) {
 
 		const packed = this._packedObjects[ objectIndex ];
-		const { object, instanceId, root } = packed;
+		const { object, instanceId, group } = packed;
 		const { bvh, range, indexOffset, attributesOffset } = packed.data;
 		if ( packed.primitiveRange === null ) {
 
-			packed.primitiveRange = getRootPrimitiveRange( bvh._roots[ root ] );
+			packed.primitiveRange = getRootPrimitiveRange( bvh._roots[ group ] );
 
 		}
 
@@ -803,7 +789,7 @@ export class BVHComputeData {
 		return {
 			object,
 			instanceId,
-			group: root,
+			group,
 			objectIndex,
 			indexOffset,
 			attributesOffset,
@@ -844,6 +830,9 @@ export class BVHComputeData {
 	 */
 	dispose() {
 
+		// a pending "update" must not write new buffers once disposed
+		this._updateId ++;
+
 		const { storage } = this;
 		for ( const key in storage ) {
 
@@ -876,8 +865,8 @@ export class BVHComputeData {
 		for ( let i = 0, l = primitiveBuffer.length; i < l; i += primitiveBufferStride ) {
 
 			const compositeId = primitiveBuffer[ i ];
-			const root = bvh.getBVHRootIndex( primitiveBuffer[ i + 1 ] );
-			const key = getTransformKey( compositeId, root );
+			const group = bvh.getBVHRootIndex( primitiveBuffer[ i + 1 ] );
+			const key = getTransformKey( compositeId, group );
 
 			// each bvh root gets its own transform so per-group data like materials can
 			// be attached. The many cluster primitives of a root all share it, so matrices
@@ -888,10 +877,10 @@ export class BVHComputeData {
 
 			}
 
-			const slot = transformMap.size;
+			const objectIndex = transformMap.size;
 			const object = bvh.objects[ bvh.getObjectId( compositeId ) ];
 			const instanceId = bvh.getInstanceId( compositeId );
-			transformMap.set( key, { object, instanceId, compositeId, root, slot } );
+			transformMap.set( key, { object, instanceId, compositeId, group, objectIndex } );
 
 		}
 
