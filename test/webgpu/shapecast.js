@@ -3,7 +3,7 @@ import { WebGPURenderer, StorageBufferAttribute, StructTypeNode } from 'three/we
 import { storage, uint, uniform } from 'three/tsl';
 import { MeshBVH, NOT_INTERSECTED, INTERSECTED, STOP_TRAVERSAL } from '../../src/index.js';
 import { BVHComputeData, ndcToCameraRay, intersectRayTriangle, wgslTagFn, rayStruct, rayIntersectionResultStruct, pointQueryResultStruct, bvhNodeBoundsStruct, bvhNodeStruct } from '../../src/webgpu/index.js';
-import { rayNodeDistance } from '../../src/webgpu/shapecastFns/rayShapecastUtils.js';
+import { rayNodeDistance, toTraversalRay, traversalRayStruct, FLT_MAX } from '../../src/webgpu/shapecastFns/rayShapecastUtils.js';
 
 async function init() {
 
@@ -257,16 +257,16 @@ async function init() {
 
 		const resultStruct = new StructTypeNode( { nodes: 'uint', leaves: 'uint' }, 'TinyNodeResult' );
 		const query = pointData.getShapecastFn( {
-			shapeStruct: rayStruct,
+			shapeStruct: traversalRayStruct,
 			resultStruct,
 			nodeDistanceFn: wgslTagFn`
-				fn tinyNodeDistance( ray: ${ rayStruct }, node: ${ bvhNodeStruct }, result: ptr<function, ${ resultStruct }> ) -> vec4f {
+				fn tinyNodeDistance( ray: ${ traversalRayStruct }, node: ${ bvhNodeStruct }, result: ptr<function, ${ resultStruct }> ) -> vec4f {
 					result.nodes += 1u;
 					return ${ rayNodeDistance }( ray, node );
 				}
 			`,
 			intersectRangeFn: wgslTagFn`
-				fn tinyNodeRange( ray: ${ rayStruct }, offset: u32, count: u32, indexOffset: u32, attributesOffset: u32, result: ptr<function, ${ resultStruct }> ) -> bool {
+				fn tinyNodeRange( ray: ${ traversalRayStruct }, offset: u32, count: u32, indexOffset: u32, attributesOffset: u32, result: ptr<function, ${ resultStruct }> ) -> bool {
 					result.leaves += 1u;
 					return false;
 				}
@@ -274,9 +274,7 @@ async function init() {
 		} );
 		const result = await readCompute( output => wgslTagFn`
 			fn tinyNodeRay() -> void {
-				var ray: ${ rayStruct };
-				ray.origin = vec3f( 1.0, 2.0, 3.0 ) - vec3f( 4096.0 );
-				ray.direction = normalize( vec3f( 1.0 ) );
+				let ray = ${ toTraversalRay }( vec3f( 1.0, 2.0, 3.0 ) - vec3f( 4096.0 ), normalize( vec3f( 1.0 ) ), ${ FLT_MAX }, 1.0 );
 				var result: ${ resultStruct };
 				${ query }( ray, &result );
 				${ output }[ 0 ] = result.nodes;
