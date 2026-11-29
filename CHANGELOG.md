@@ -6,7 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ## Unreleased
 ### Changed
-- BVHComputeData: The BVH is packed into four wide nodes that store their leaves, for faster ray queries and less than half the node memory.
+- BVHComputeData: The BVH is packed into four wide, 64 byte nodes that store their leaves and the bounds of their children quantized to 8 bits, for faster ray queries and a fifth of the node memory.
 - BVHComputeData: "getShapecastFn" takes "boundsDistanceFn" or "nodeDistanceFn" to traverse the nearest bounds first in place of "boundsOrderFn", which is removed.
 
 ### Fixed

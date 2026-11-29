@@ -164,9 +164,10 @@ getShapecastFn(
 		boundsDistanceFn?: function | null,
 
 		// function node returning the `boundsDistanceFn` distances to
-		// the bounds of the four children of a `BVHNode` as a `vec4f`.
-		// Replaces `boundsDistanceFn` where the four tests can be
-		// vectorized.
+		// the bounds of the four children of a `BVHNode` as a `vec4f`,
+		// negative for an unused child. Replaces `boundsDistanceFn`
+		// where the tests can be vectorized or made against the
+		// quantized bounds.
 		nodeDistanceFn?: function | null,
 
 		// function node testing a leaf triangle range, called with the

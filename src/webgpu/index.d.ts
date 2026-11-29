@@ -112,6 +112,7 @@ export class BVHComputeData {
 // structs
 export const bvhNodeBoundsStruct: unknown;
 export const bvhNodeStruct: unknown;
+export const bvhChildBoundsStruct: unknown;
 export const objectRecordStruct: unknown;
 export const rayStruct: unknown;
 export const rayIntersectionResultStruct: unknown;

@@ -359,60 +359,88 @@ describe.skipIf( ! IS_REVISION_185 )( 'BVHComputeData', () => {
 
 	} );
 
-	it( 'packs every triangle into one leaf of the four wide nodes, within the bounds of its parent.', async () => {
+	it( 'packs every triangle into one leaf of the four wide nodes, within the quantized bounds of its ancestors.', async () => {
 
 		const geometry = new TorusKnotGeometry( 1, 0.4, 64, 16 );
 		const data = new BVHComputeData( new Mesh( geometry ) );
 		await data.update();
 
-		// a node is the bounds of four children per axis, then two words per child
+		// A node is the origin and exponents of its quantized bounds, a word per side of the bounds
+		// of its four children, then a low word and 16 high bits per child.
 		const { buffer } = data.storage.nodes.value.array;
 		const f32 = new Float32Array( buffer );
 		const u32 = new Uint32Array( buffer );
-		const EMPTY_CHILD = 0x80000000;
-		const covered = new Uint8Array( geometry.index.count / 3 );
+		const { index, attributes } = geometry;
+		const covered = new Uint8Array( index.count / 3 );
 		let contained = true;
 		let nodeCount = 0;
 		let childCount = 0;
-		const visit = ( node, parentBox, isTLAS ) => {
 
-			const n = node * 32;
+		// returns the bounds of the triangles under the node
+		const visit = ( node, isTLAS ) => {
+
+			const n = node * 16;
+			const nodeBox = new Box3();
 			nodeCount ++;
 			for ( let i = 0; i < 4; i ++ ) {
 
-				const x = u32[ n + 24 + 2 * i ];
-				const y = u32[ n + 25 + 2 * i ];
-				if ( y === EMPTY_CHILD ) continue;
+				// unpack the bounds as the GPU does
+				const box = new Box3();
+				for ( let c = 0; c < 3; c ++ ) {
 
-				const box = new Box3(
-					new Vector3( f32[ n + i ], f32[ n + 4 + i ], f32[ n + 8 + i ] ),
-					new Vector3( f32[ n + 12 + i ], f32[ n + 16 + i ], f32[ n + 20 + i ] ),
-				);
-				contained = contained && ( parentBox === null || parentBox.containsBox( box ) );
-				childCount ++;
-
-				if ( y < EMPTY_CHILD ) {
-
-					visit( x, box, isTLAS );
-
-				} else if ( isTLAS ) {
-
-					visit( x, box, false );
-
-				} else {
-
-					for ( let t = x; t < x + ( y & 0xffff ); t ++ ) covered[ t ] ++;
+					const scale = 2 ** ( ( ( u32[ n + 3 ] >> ( 8 * c ) ) & 0xff ) - 127 );
+					const qMin = ( u32[ n + 4 + c ] >> ( 8 * i ) ) & 0xff;
+					const qMax = ( u32[ n + 7 + c ] >> ( 8 * i ) ) & 0xff;
+					box.min.setComponent( c, Math.fround( f32[ n + c ] + qMin * scale ) );
+					box.max.setComponent( c, Math.fround( f32[ n + c ] + qMax * scale ) );
 
 				}
 
+				if ( box.min.x > box.max.x ) continue;
+
+				const low = u32[ n + 10 + i ];
+				const high = ( u32[ n + 14 + ( i >> 1 ) ] >> ( 16 * ( i & 1 ) ) ) & 0xffff;
+				const kind = high >> 14;
+				const childBox = new Box3();
+				if ( kind === 0 ) {
+
+					childBox.copy( visit( low, isTLAS ) );
+
+				} else if ( isTLAS ) {
+
+					childBox.copy( visit( low & 0xffffff, false ) );
+
+				} else {
+
+					const offset = low & 0xfffffff;
+					const count = ( low >>> 28 ) | ( ( high & 0x3fff ) << 4 );
+					for ( let t = offset; t < offset + count; t ++ ) {
+
+						covered[ t ] ++;
+						for ( let v = 0; v < 3; v ++ ) {
+
+							childBox.expandByPoint( new Vector3().fromBufferAttribute( attributes.position, index.getX( 3 * t + v ) ) );
+
+						}
+
+					}
+
+				}
+
+				contained = contained && box.containsBox( childBox );
+				nodeBox.union( childBox );
+				childCount ++;
+
 			}
+
+			return nodeBox;
 
 		};
 
-		visit( 0, null, true );
+		visit( 0, true );
 		expect( covered.every( c => c === 1 ) ).toBe( true );
 		expect( contained ).toBe( true );
-		expect( nodeCount ).toBe( buffer.byteLength / 128 );
+		expect( nodeCount ).toBe( buffer.byteLength / 64 );
 		expect( childCount / nodeCount ).toBeGreaterThan( 3.3 );
 
 	} );

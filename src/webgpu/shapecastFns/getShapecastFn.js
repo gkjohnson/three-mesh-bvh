@@ -1,26 +1,63 @@
 /** @import { StructTypeNode } from 'three/webgpu' */
 /** @import { BVHComputeData } from '../BVHComputeData.js' */
 import { wgslTagCode, wgslTagFn } from '../nodes/WGSLTagFnNode.js';
-import { bvhNodeStruct, bvhNodeBoundsStruct } from '../tsl/structs.js';
+import { bvhNodeStruct, bvhNodeBoundsStruct, bvhChildBoundsStruct } from '../tsl/structs.js';
 import { BVH_STACK_DEPTH } from '../tsl/constants.js';
 import { NOT_INTERSECTED, STOP_TRAVERSAL } from '../../core/Constants.js';
 
-// the flags of a leaf child and of an unused child, as written by "packBVHBufferUtils"
+// the flag of a leaf child, which the kind of a child becomes in the top bits of its second word
 const LEAF_FLAG = 0x80000000;
-const EMPTY_CHILD = LEAF_FLAG;
 
+// returns the bounds of the children of a node
 const childBounds = wgslTagFn/* wgsl */`
-	fn bvh_childBounds( node: ${ bvhNodeStruct }, i: u32 ) -> ${ bvhNodeBoundsStruct } {
+	fn bvh_childBounds( node: ${ bvhNodeStruct } ) -> ${ bvhChildBoundsStruct } {
 
-		var result: ${ bvhNodeBoundsStruct };
-		for ( var c = 0; c < 3; c ++ ) {
+		// the quantization step of each axis is a power of two
+		let exponents = ( vec3u( node.exponents ) >> vec3u( 0u, 8u, 16u ) ) & vec3u( 0xffu );
+		let scale = bitcast<vec3f>( exponents << vec3u( 23u ) );
 
-			result.min[ c ] = node.boundsMin[ c ][ i ];
-			result.max[ c ] = node.boundsMax[ c ][ i ];
+		var result: ${ bvhChildBoundsStruct };
+		for ( var i = 0; i < 3; i ++ ) {
+
+			let quantizedMin = ( vec4u( node.bounds[ i ] ) >> vec4u( 0u, 8u, 16u, 24u ) ) & vec4u( 0xffu );
+			let quantizedMax = ( vec4u( node.bounds[ i + 3 ] ) >> vec4u( 0u, 8u, 16u, 24u ) ) & vec4u( 0xffu );
+			result.min[ i ] = vec4f( node.origin[ i ] ) + vec4f( quantizedMin ) * scale[ i ];
+			result.max[ i ] = vec4f( node.origin[ i ] ) + vec4f( quantizedMax ) * scale[ i ];
 
 		}
 
 		return result;
+
+	}
+`;
+
+// returns the bounds of one child
+const childBox = wgslTagFn/* wgsl */`
+	fn bvh_childBox( bounds: ${ bvhChildBoundsStruct }, i: u32 ) -> ${ bvhNodeBoundsStruct } {
+
+		var result: ${ bvhNodeBoundsStruct };
+		for ( var c = 0; c < 3; c ++ ) {
+
+			result.min[ c ] = bounds.min[ c ][ i ];
+			result.max[ c ] = bounds.max[ c ][ i ];
+
+		}
+
+		return result;
+
+	}
+`;
+
+// Returns a child of a node as its node index, first triangle or BLAS entry node in x. y is 0 for a
+// node, or the leaf flags above the triangle count or object index.
+const getChild = wgslTagFn/* wgsl */`
+	fn bvh_getChild( node: ${ bvhNodeStruct }, i: u32 ) -> vec2u {
+
+		let low = node.childLow[ i ];
+		let high = ( node.childHigh[ i >> 1u ] >> ( 16u * ( i & 1u ) ) ) & 0xffffu;
+		let kind = high >> 14u;
+		let indexBits = select( 28u, 24u, kind == 3u );
+		return vec2u( low & ( ( 1u << indexBits ) - 1u ), ( kind << 30u ) | ( ( high & 0x3fffu ) << ( 32u - indexBits ) ) | ( low >> indexBits ) );
 
 	}
 `;
@@ -41,7 +78,8 @@ const childBounds = wgslTagFn/* wgsl */`
  * @param {Function|null} [options.boundsDistanceFn] - function node returning the distance from the shape to a BVH node's bounds, or
  * a negative value if they are not intersected. Replaces `intersectsBoundsFn` and traverses the nearest bounds first.
  * @param {Function|null} [options.nodeDistanceFn] - function node returning the `boundsDistanceFn` distances to the bounds of the four
- * children of a `BVHNode` as a `vec4f`. Replaces `boundsDistanceFn` where the four tests can be vectorized.
+ * children of a `BVHNode` as a `vec4f`, negative for an unused child. Replaces `boundsDistanceFn` where the tests can be vectorized
+ * or made against the quantized bounds.
  * @param {Function} options.intersectRangeFn - function node testing a leaf triangle range, called with the shape,
  * the range's triangle offset and count, the "indexOffset" and "attributesOffset" of the geometry being traversed
  * to pass to `fns.getTriangleIndices` and `fns.getVertexPosition`, and the result.
@@ -112,28 +150,26 @@ export function getShapecastFn( bvhData, options ) {
 	const resultArg = resultStruct ? 'result' : '';
 
 	// The distance to the bounds of each child of a node, negative where they are not intersected
+	// and for the unused children. "nodeDistanceFn" reads the quantized bounds itself.
+	// prefixed so the names cannot shadow the callbacks
+	let boundsSnippet = '';
 	let distSnippet;
 	if ( nodeDistanceFn ) {
 
 		distSnippet = wgslTagCode/* wgsl */`${ nodeDistanceFn }( localShape, node, ${ resultArg } )`;
 
-	} else if ( boundsDistanceFn ) {
-
-		distSnippet = wgslTagCode/* wgsl */`vec4f(
-			${ boundsDistanceFn }( localShape, ${ childBounds }( node, 0 ), ${ resultArg } ),
-			${ boundsDistanceFn }( localShape, ${ childBounds }( node, 1 ), ${ resultArg } ),
-			${ boundsDistanceFn }( localShape, ${ childBounds }( node, 2 ), ${ resultArg } ),
-			${ boundsDistanceFn }( localShape, ${ childBounds }( node, 3 ), ${ resultArg } ),
-		)`;
-
 	} else {
 
-		distSnippet = wgslTagCode/* wgsl */`select( vec4f( - 1.0 ), vec4f( 0.0 ), vec4<bool>(
-			${ intersectsBoundsFn }( localShape, ${ childBounds }( node, 0 ), ${ resultArg } ) != 0u,
-			${ intersectsBoundsFn }( localShape, ${ childBounds }( node, 1 ), ${ resultArg } ) != 0u,
-			${ intersectsBoundsFn }( localShape, ${ childBounds }( node, 2 ), ${ resultArg } ) != 0u,
-			${ intersectsBoundsFn }( localShape, ${ childBounds }( node, 3 ), ${ resultArg } ) != 0u,
-		) )`;
+		const [ d0, d1, d2, d3 ] = [ 0, 1, 2, 3 ].map( i => boundsDistanceFn ?
+			wgslTagCode/* wgsl */`${ boundsDistanceFn }( localShape, ${ childBox }( bvh_bounds, ${ i } ), ${ resultArg } )` :
+			wgslTagCode/* wgsl */`f32( ${ intersectsBoundsFn }( localShape, ${ childBox }( bvh_bounds, ${ i } ), ${ resultArg } ) != 0u ) - 1.0`
+		);
+
+		boundsSnippet = wgslTagCode/* wgsl */`
+			let bvh_bounds = ${ childBounds }( node );
+			let bvh_used = bvh_bounds.min[ 0 ] <= bvh_bounds.max[ 0 ];
+		`;
+		distSnippet = wgslTagCode/* wgsl */`select( vec4f( - 1.0 ), vec4f( ${ d0 }, ${ d1 }, ${ d2 }, ${ d3 } ), bvh_used )`;
 
 	}
 
@@ -171,15 +207,15 @@ export function getShapecastFn( bvhData, options ) {
 				let isLeaf = current.y >= ${ LEAF_FLAG }u;
 				if ( ! isLeaf ) {
 
-					// test every child here, with the unused ones never intersected
+					// test every child here
 					let node = ${ nodes }[ current.x ];
-					let used = vec4u( node.children[ 0 ].y, node.children[ 1 ].y, node.children[ 2 ].y, node.children[ 3 ].y ) != vec4u( ${ EMPTY_CHILD }u );
+					${ boundsSnippet }
 					let dist = ${ distSnippet };
 
 					// Sort the children by distance, with the index of each child in the low bits of
 					// its key. The children that are not intersected sort last.
 					const SKIP = 0xffffffffu;
-					let keys = select( vec4u( SKIP ), ( bitcast<vec4u>( dist ) & vec4u( 0xfffffffcu ) ) | vec4u( 0u, 1u, 2u, 3u ), used & ( dist >= vec4f( 0.0 ) ) );
+					let keys = select( vec4u( SKIP ), ( bitcast<vec4u>( dist ) & vec4u( 0xfffffffcu ) ) | vec4u( 0u, 1u, 2u, 3u ), dist >= vec4f( 0.0 ) );
 					let lo = min( keys.xz, keys.yw );
 					let hi = max( keys.xz, keys.yw );
 					let mid = vec2u( max( lo.x, lo.y ), min( hi.x, hi.y ) );
@@ -197,17 +233,17 @@ export function getShapecastFn( bvhData, options ) {
 
 						}
 
-						current = node.children[ sorted.x & 3u ];
+						current = ${ getChild }( node, sorted.x & 3u );
 						continue;
 
 					}
 
 				} else if ( isTLAS ) {
 
-					// the leaf encodes the object index in the low 24 bits and the node index of
+					// the leaf encodes the object index in the low bits and the node index of
 					// the cluster subtree, which is the BLAS entry node. Each TLAS leaf references
 					// one cluster.
-					objectIndex = current.y & 0x00ffffffu;
+					objectIndex = current.y & 0x003fffffu;
 
 					let objectRecord = ${ objects }[ objectIndex ];
 					if ( objectRecord.visible != 0u ) {
@@ -281,7 +317,7 @@ export function getShapecastFn( bvhData, options ) {
 
 				// take the next nearest child of the node on top of the stack
 				let entry = stack[ pointer ];
-				current = ${ nodes }[ entry >> 8u ].children[ ( entry >> 2u ) & 3u ];
+				current = ${ getChild }( ${ nodes }[ entry >> 8u ], ( entry >> 2u ) & 3u );
 				if ( ( entry & 3u ) == 0u ) {
 
 					pointer = pointer - 1;

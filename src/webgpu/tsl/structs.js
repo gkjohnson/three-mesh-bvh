@@ -6,17 +6,26 @@ export const bvhNodeBoundsStruct = new StructTypeNode( {
 }, 'BVHBoundingBox' );
 bvhNodeBoundsStruct.getLength = () => 6;
 
-// A node is four wide and stores the bounds of its children so they are tested where the node is
-// fetched. The bounds are stored per axis, each vector holding that axis of all four children, so
-// they can be tested together. "children" holds a child's node index, first triangle, or BLAS entry node in x. y is 0 for
-// a node, or has the top bit set for a leaf with the triangle count or object index in the low bits.
-// An unused child is a leaf without triangles.
+// A node is four wide and stores the bounds of its children, so they are tested where the node is
+// fetched, quantized to 8 bits per axis: a child spans "origin + bounds * 2 ^ exponent". "bounds"
+// holds one side of the four children per word, the minimums on x, y and z and then the maximums,
+// and an unused child has a minimum above its maximum. "exponents" holds the biased exponent of each
+// axis. A child is 16 bits of "childHigh" above a word of "childLow": 2 bits of kind, then its node
+// index, its first triangle and triangle count, or its BLAS entry node and object index.
 export const bvhNodeStruct = new StructTypeNode( {
-	boundsMin: 'array<vec4f, 3>',
-	boundsMax: 'array<vec4f, 3>',
-	children: 'array<vec2u, 4>',
+	origin: 'vec3f',
+	exponents: 'uint',
+	bounds: 'array<u32, 6>',
+	childLow: 'array<u32, 4>',
+	childHigh: 'array<u32, 2>',
 }, 'BVHNode' );
-bvhNodeStruct.getLength = () => 4 * bvhNodeBoundsStruct.getLength() + 8;
+bvhNodeStruct.getLength = () => 16;
+
+// the bounds of the four children of a node per axis, each vector holding that axis of them all
+export const bvhChildBoundsStruct = new StructTypeNode( {
+	min: 'array<vec4f, 3>',
+	max: 'array<vec4f, 3>',
+}, 'BVHChildBounds' );
 
 // "indexOffset" and "attributesOffset" are where the object's geometry index and vertex attributes
 // start in the geometry buffer, in 32-bit words. Triangle and vertex indices are relative to them.
