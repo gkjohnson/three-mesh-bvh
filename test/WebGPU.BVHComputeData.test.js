@@ -1,6 +1,7 @@
 import {
 	BatchedMesh,
 	Bone,
+	Box3,
 	BoxGeometry,
 	BufferAttribute,
 	BufferGeometry,
@@ -14,6 +15,7 @@ import {
 	Skeleton,
 	SkinnedMesh,
 	TorusKnotGeometry,
+	Vector3,
 	Vector4,
 } from 'three';
 import { appendGeometryData, getAttributeLayout } from '../src/webgpu/utils/packBVHBufferUtils.js';
@@ -357,21 +359,80 @@ describe.skipIf( ! IS_REVISION_185 )( 'BVHComputeData', () => {
 
 	} );
 
+	it( 'packs every triangle into one leaf of the four wide nodes, within the bounds of its parent.', async () => {
+
+		const geometry = new TorusKnotGeometry( 1, 0.4, 64, 16 );
+		const data = new BVHComputeData( new Mesh( geometry ) );
+		await data.update();
+
+		// a node is the bounds of four children per axis, then two words per child
+		const { buffer } = data.storage.nodes.value.array;
+		const f32 = new Float32Array( buffer );
+		const u32 = new Uint32Array( buffer );
+		const EMPTY_CHILD = 0x80000000;
+		const covered = new Uint8Array( geometry.index.count / 3 );
+		let contained = true;
+		let nodeCount = 0;
+		let childCount = 0;
+		const visit = ( node, parentBox, isTLAS ) => {
+
+			const n = node * 32;
+			nodeCount ++;
+			for ( let i = 0; i < 4; i ++ ) {
+
+				const x = u32[ n + 24 + 2 * i ];
+				const y = u32[ n + 25 + 2 * i ];
+				if ( y === EMPTY_CHILD ) continue;
+
+				const box = new Box3(
+					new Vector3( f32[ n + i ], f32[ n + 4 + i ], f32[ n + 8 + i ] ),
+					new Vector3( f32[ n + 12 + i ], f32[ n + 16 + i ], f32[ n + 20 + i ] ),
+				);
+				contained = contained && ( parentBox === null || parentBox.containsBox( box ) );
+				childCount ++;
+
+				if ( y < EMPTY_CHILD ) {
+
+					visit( x, box, isTLAS );
+
+				} else if ( isTLAS ) {
+
+					visit( x, box, false );
+
+				} else {
+
+					for ( let t = x; t < x + ( y & 0xffff ); t ++ ) covered[ t ] ++;
+
+				}
+
+			}
+
+		};
+
+		visit( 0, null, true );
+		expect( covered.every( c => c === 1 ) ).toBe( true );
+		expect( contained ).toBe( true );
+		expect( nodeCount ).toBe( buffer.byteLength / 128 );
+		expect( childCount / nodeCount ).toBeGreaterThan( 3.3 );
+
+	} );
+
 	it( 'throws when the BVH is deeper than the traversal stack.', async () => {
 
-		// triangles spaced exponentially split off one at a time, giving a tree as deep as the count
-		const count = 80;
+		// triangles spaced exponentially split off one at a time, giving a tree as deep as the count,
+		// which packs into wide nodes a third as deep
+		const count = 270;
 		const positions = new Float32Array( count * 9 );
 		for ( let i = 0; i < count; i ++ ) {
 
-			const x = 2 ** i;
+			const x = 2 ** ( i - 149 );
 			positions.set( [ x, 0, 0, x, 1, 0, x, 0, 1 ], i * 9 );
 
 		}
 
 		const geometry = new BufferGeometry();
 		geometry.setAttribute( 'position', new BufferAttribute( positions, 3 ) );
-		geometry.boundsTree = new MeshBVH( geometry, { maxDepth: 100, targetLeafSize: 1 } );
+		geometry.boundsTree = new MeshBVH( geometry, { maxDepth: 300, targetLeafSize: 1 } );
 
 		const data = new BVHComputeData( new Mesh( geometry ) );
 		await expect( data.update() ).rejects.toThrow( 'BVH depth overruns the compute stack depth' );

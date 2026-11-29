@@ -1,4 +1,4 @@
-import { BoxGeometry, BufferAttribute, DataUtils, Mesh, OrthographicCamera, PerspectiveCamera, Ray, TorusKnotGeometry, Vector3 } from 'three';
+import { BoxGeometry, BufferAttribute, DataUtils, DoubleSide, Group, Mesh, OrthographicCamera, PerspectiveCamera, Ray, TorusKnotGeometry, Vector3 } from 'three';
 import { WebGPURenderer, StorageBufferAttribute, StructTypeNode } from 'three/webgpu';
 import { storage, uint, uniform } from 'three/tsl';
 import { MeshBVH, NOT_INTERSECTED, INTERSECTED, STOP_TRAVERSAL } from '../../src/index.js';
@@ -125,6 +125,95 @@ async function init() {
 			${ output }[ 9 ] = ${ STOP_TRAVERSAL }u;
 		}
 	`(), 10 );
+
+	// Random rays against overlapping transformed meshes, before and after the meshes move. Returns
+	// the number of rays that hit and how many disagree with the CPU on the hit or its distance.
+	window.testSceneRays = async () => {
+
+		const count = 512;
+		const knot = new TorusKnotGeometry( 1, 0.35, 96, 12 );
+		knot.boundsTree = new MeshBVH( knot );
+		const group = new Group();
+		for ( let i = 0; i < 6; i ++ ) {
+
+			const mesh = new Mesh( knot );
+			mesh.position.set( i % 3 - 1, Math.floor( i / 3 ) - 0.5, 0 ).multiplyScalar( 1.5 );
+			mesh.scale.set( i % 2 ? - 0.7 : 1.2, 0.5 + i % 3, 1.3 );
+			mesh.rotation.set( i * 0.17, i * 0.31, 0.2 );
+			group.add( mesh );
+
+		}
+
+		group.updateMatrixWorld( true );
+
+		let seed = 1;
+		const random = () => ( seed = ( Math.imul( seed, 1664525 ) + 1013904223 ) >>> 0 ) / 4294967296 - 0.5;
+		const rays = new Float32Array( count * 8 );
+		for ( let i = 0; i < count; i ++ ) {
+
+			const origin = new Vector3( random(), random(), random() ).multiplyScalar( 8 );
+			const direction = new Vector3( random(), random(), random() ).normalize();
+			rays.set( [ ...origin, 0, ...direction, 0 ], i * 8 );
+
+		}
+
+		const sceneData = new BVHComputeData( group );
+		await sceneData.update();
+
+		const input = storage( new StorageBufferAttribute( rays, 4 ), 'vec4' ).toReadOnly();
+		const run = async () => {
+
+			const bits = await readCompute( output => wgslTagFn`
+				fn sceneRays() -> void {
+					for ( var i = 0u; i < ${ count }u; i ++ ) {
+						var ray: ${ rayStruct };
+						ray.origin = ${ input }[ i * 2u ].xyz;
+						ray.direction = ${ input }[ i * 2u + 1u ].xyz;
+						var hit: ${ rayIntersectionResultStruct };
+						let didHit = ${ sceneData.fns.raycastFirstHit }( ray, &hit );
+						${ output }[ i ] = bitcast<u32>( select( -1.0, hit.dist, didHit ) );
+						if ( ${ sceneData.fns.raycastAnyHit }( ray ) != didHit ) { ${ output }[ i ] = bitcast<u32>( -2.0 ); }
+					}
+				}
+			`(), count );
+
+			const dists = new Float32Array( new Uint32Array( bits ).buffer );
+			let hits = 0, mismatches = 0;
+			for ( let i = 0; i < count; i ++ ) {
+
+				const ray = new Ray( new Vector3().fromArray( rays, i * 8 ), new Vector3().fromArray( rays, i * 8 + 4 ) );
+				let expected = - 1;
+				group.children.forEach( mesh => {
+
+					const local = ray.clone().applyMatrix4( mesh.matrixWorld.clone().invert() );
+					const hit = knot.boundsTree.raycastFirst( local, DoubleSide );
+					if ( hit ) {
+
+						const dist = hit.point.applyMatrix4( mesh.matrixWorld ).distanceTo( ray.origin );
+						expected = expected < 0 ? dist : Math.min( expected, dist );
+
+					}
+
+				} );
+
+				hits += expected >= 0;
+				mismatches += Math.abs( dists[ i ] - expected ) > 1e-3;
+
+			}
+
+			return { hits, mismatches };
+
+		};
+
+		const before = await run();
+		group.children.forEach( ( mesh, i ) => mesh.position.x += i - 2.5 );
+		group.updateMatrixWorld( true );
+		sceneData.updateTransforms();
+		const after = await run();
+		sceneData.dispose();
+		return { before, after };
+
+	};
 
 	// Far from the origin with a small near plane, where f32 error is largest. Returns the max
 	// direction angle (radians), origin distance, and relative maxDist error against float64.
