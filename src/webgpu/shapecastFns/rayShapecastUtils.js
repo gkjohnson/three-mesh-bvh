@@ -1,35 +1,48 @@
 import { wgslTagFn } from '../nodes/WGSLTagFnNode.js';
 import { rayStruct, bvhNodeStruct } from '../tsl/structs.js';
 
-// returns the distance along the ray to the bounds of each child of the node, or -1 where the ray misses them
+// Returns the distance along the ray to the bounds of each child of a node, or -1 where the ray
+// misses them. The ray is tested against the quantized bounds without unpacking them to floats first.
 export const rayNodeDistance = wgslTagFn/* wgsl */`
 	fn bvh_rayNodeDistance( ray: ${ rayStruct }, node: ${ bvhNodeStruct } ) -> vec4f {
 
-		// Avoid 0 * infinity for rays parallel to a slab and on its boundary.
 		const FLT_MAX = 3.402823e38;
+		const SHIFTS = vec4u( 0u, 8u, 16u, 24u );
+
+		// the distance to a quantized plane "q" on an axis is "q * rate + offset"
+		let exponents = ( vec3u( node.exponents ) >> vec3u( 0u, 8u, 16u ) ) & vec3u( 0xffu );
+		let scale = bitcast<vec3f>( exponents << vec3u( 23u ) );
 		let parallel = ray.direction == vec3f( 0.0 );
 		let invDir = 1.0 / select( ray.direction, vec3f( 1.0 ), parallel );
+		let rate = scale * invDir;
+		let offset = ( node.origin - ray.origin ) * invDir;
 
 		var t0 = vec4f( 0.0 );
 		var t1 = vec4f( FLT_MAX );
-		var miss = vec4<bool>( false );
 		for ( var i = 0; i < 3; i ++ ) {
 
-			let origin = vec4f( ray.origin[ i ] );
-			let boundsMin = node.boundsMin[ i ];
-			let boundsMax = node.boundsMax[ i ];
-			let tMinPlane = ( boundsMin - origin ) * invDir[ i ];
-			let tMaxPlane = ( boundsMax - origin ) * invDir[ i ];
+			let quantizedMin = vec4f( ( vec4u( node.bounds[ i ] ) >> SHIFTS ) & vec4u( 0xffu ) );
+			let quantizedMax = vec4f( ( vec4u( node.bounds[ i + 3 ] ) >> SHIFTS ) & vec4u( 0xffu ) );
+			if ( parallel[ i ] ) {
 
-			// parallel axes never limit the slab interval
-			let isParallel = vec4<bool>( parallel[ i ] );
-			miss = miss | ( isParallel & ( ( origin < boundsMin ) | ( origin > boundsMax ) ) );
-			t0 = max( t0, select( min( tMinPlane, tMaxPlane ), vec4f( - FLT_MAX ), isParallel ) );
-			t1 = min( t1, select( max( tMinPlane, tMaxPlane ), vec4f( FLT_MAX ), isParallel ) );
+				// Avoid 0 * infinity: a parallel axis never limits the slab interval and misses
+				// the bounds the ray origin is outside of.
+				let origin = vec4f( ( ray.origin[ i ] - node.origin[ i ] ) / scale[ i ] );
+				t0 = select( t0, vec4f( FLT_MAX ), ( origin < quantizedMin ) | ( origin > quantizedMax ) );
+
+			} else {
+
+				// The ray enters through the side facing it. An unused child has its minimum above
+				// its maximum and so is exited before it is entered.
+				let isNegative = ray.direction[ i ] < 0.0;
+				t0 = max( t0, select( quantizedMin, quantizedMax, isNegative ) * rate[ i ] + offset[ i ] );
+				t1 = min( t1, select( quantizedMax, quantizedMin, isNegative ) * rate[ i ] + offset[ i ] );
+
+			}
 
 		}
 
-		return select( t0, vec4f( - 1.0 ), miss | ( t1 < t0 ) );
+		return select( t0, vec4f( - 1.0 ), t1 < t0 );
 
 	}
 `;
