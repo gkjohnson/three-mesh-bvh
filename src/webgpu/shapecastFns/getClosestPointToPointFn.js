@@ -1,7 +1,7 @@
 /** @import { BVHComputeData } from '../BVHComputeData.js' */
 import { mat4 } from 'three/tsl';
 import { wgslTagFn } from '../nodes/WGSLTagFnNode.js';
-import { bvhNodeStruct, bvhNodeBoundsStruct, pointQueryResultStruct } from '../tsl/structs.js';
+import { bvhNodeBoundsStruct, pointQueryResultStruct } from '../tsl/structs.js';
 import { closestPointToTriangle } from '../tsl/fns.js';
 
 /**
@@ -26,23 +26,23 @@ export function getClosestPointToPointFn( bvhData ) {
 		resultStruct: pointQueryResultStruct,
 
 		boundsOrderFn: wgslTagFn/* wgsl */`
-			fn cppBoundsOrder( shape: vec3f, splitAxis: u32, node: ${ bvhNodeStruct } ) -> bool {
+			fn cppBoundsOrder( shape: vec3f, splitAxis: u32, left: ${ bvhNodeBoundsStruct }, right: ${ bvhNodeBoundsStruct } ) -> bool {
 
 				let toWorld = ${ scratchToWorldMat };
 				let absX = abs( toWorld[ 0 ].xyz );
 				let absY = abs( toWorld[ 1 ].xyz );
 				let absZ = abs( toWorld[ 2 ].xyz );
 
-				// squared distance from the point to each child's bounds in world space
-				let lMin = vec3f( node.leftBounds.min[ 0 ], node.leftBounds.min[ 1 ], node.leftBounds.min[ 2 ] );
-				let lMax = vec3f( node.leftBounds.max[ 0 ], node.leftBounds.max[ 1 ], node.leftBounds.max[ 2 ] );
+				// squared distance from the point to each bounds in world space
+				let lMin = vec3f( left.min[ 0 ], left.min[ 1 ], left.min[ 2 ] );
+				let lMax = vec3f( left.max[ 0 ], left.max[ 1 ], left.max[ 2 ] );
 				let lHalf = ( lMax - lMin ) * 0.5;
 				let lCenter = ( toWorld * vec4f( ( lMin + lMax ) * 0.5, 1.0 ) ).xyz;
 				let lExtent = absX * lHalf.x + absY * lHalf.y + absZ * lHalf.z;
 				let lDelta = shape - clamp( shape, lCenter - lExtent, lCenter + lExtent );
 
-				let rMin = vec3f( node.rightBounds.min[ 0 ], node.rightBounds.min[ 1 ], node.rightBounds.min[ 2 ] );
-				let rMax = vec3f( node.rightBounds.max[ 0 ], node.rightBounds.max[ 1 ], node.rightBounds.max[ 2 ] );
+				let rMin = vec3f( right.min[ 0 ], right.min[ 1 ], right.min[ 2 ] );
+				let rMax = vec3f( right.max[ 0 ], right.max[ 1 ], right.max[ 2 ] );
 				let rHalf = ( rMax - rMin ) * 0.5;
 				let rCenter = ( toWorld * vec4f( ( rMin + rMax ) * 0.5, 1.0 ) ).xyz;
 				let rExtent = absX * rHalf.x + absY * rHalf.y + absZ * rHalf.z;
