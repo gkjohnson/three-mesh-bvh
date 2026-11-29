@@ -7,12 +7,14 @@ export const bvhNodeBoundsStruct = new StructTypeNode( {
 bvhNodeBoundsStruct.getLength = () => 6;
 
 // A node is four wide and stores the bounds of its children so they are tested where the node is
-// fetched. "children" holds a child's node index, first triangle, or BLAS entry node in x. y is 0 for
+// fetched. The bounds are stored per axis, each vector holding that axis of all four children, so
+// they can be tested together. "children" holds a child's node index, first triangle, or BLAS entry node in x. y is 0 for
 // a node, or has the top bit set for a leaf with the triangle count or object index in the low bits.
 // An unused child is a leaf without triangles. Bits 24 to 29 of the first child's y hold the split
 // axes that order the children.
 export const bvhNodeStruct = new StructTypeNode( {
-	bounds: 'array<BVHBoundingBox, 4>',
+	boundsMin: 'array<vec4f, 3>',
+	boundsMax: 'array<vec4f, 3>',
 	children: 'array<vec2u, 4>',
 }, 'BVHNode' );
 bvhNodeStruct.getLength = () => 4 * bvhNodeBoundsStruct.getLength() + 8;

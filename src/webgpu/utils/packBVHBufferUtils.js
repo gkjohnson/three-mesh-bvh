@@ -4,7 +4,8 @@ import { DataUtils, Vector3, Vector4 } from 'three';
 import { UINT32_PER_NODE } from '../../core/Constants.js';
 import { IS_LEAF } from '../../core/utils/nodeBufferUtils.js';
 
-// The GPU node is four wide: the bounds of up to four children followed by two words per child.
+// The GPU node is four wide: the bounds of up to four children, stored per axis as the minimum of
+// each child on x, y and z and then the maximums, followed by two words per child.
 // The first word is the child's node index, a leaf's first triangle, or the BLAS entry node of a
 // TLAS leaf. The second is 0 for a node, or the leaf flags with the triangle count or object index.
 // The second word of the first child also holds the split axes that order the children.
@@ -25,9 +26,9 @@ const _position = /* @__PURE__ */ new Vector3();
 const _defArray = [ 0, 0, 0, 0 ];
 const _morphOffset = [ 0, 0, 0, 0 ];
 
-// writes the bounds of a source node into "target" at float offset "t32", turning the
+// writes the bounds of a source node as child "i" of the GPU node at float offset "n32", turning the
 // [ Infinity, - Infinity ] bounds of an empty leaf into [ 1, - 1 ] so the GPU never enters it
-function writeBounds( rootF32, srcNode, targetF32, t32 ) {
+function writeBounds( rootF32, srcNode, targetF32, n32, i ) {
 
 	const r32 = srcNode * UINT32_PER_NODE;
 	for ( let c = 0; c < 3; c ++ ) {
@@ -36,13 +37,13 @@ function writeBounds( rootF32, srcNode, targetF32, t32 ) {
 		const vMax = rootF32[ r32 + c + 3 ];
 		if ( vMin > vMax ) {
 
-			targetF32[ t32 + c ] = 1;
-			targetF32[ t32 + c + 3 ] = - 1;
+			targetF32[ n32 + 4 * c + i ] = 1;
+			targetF32[ n32 + 4 * c + i + 12 ] = - 1;
 
 		} else {
 
-			targetF32[ t32 + c ] = vMin;
-			targetF32[ t32 + c + 3 ] = vMax;
+			targetF32[ n32 + 4 * c + i ] = vMin;
+			targetF32[ n32 + 4 * c + i + 12 ] = vMax;
 
 		}
 
@@ -161,7 +162,7 @@ function packNodes( root, node, nodeWriteOffset, target, writeLeaf ) {
 			const sibling = slots[ i ^ 1 ];
 			const boundsNode = child !== - 1 ? child : sibling !== - 1 ? sibling : slots[ 0 ];
 			const c32 = n32 + CHILD_DATA_OFFSET + 2 * i;
-			writeBounds( rootF32, boundsNode, targetF32, n32 + 6 * i );
+			writeBounds( rootF32, boundsNode, targetF32, n32, i );
 
 			if ( child === - 1 ) {
 
