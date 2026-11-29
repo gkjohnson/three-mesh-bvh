@@ -1,18 +1,16 @@
 /** @import { StructTypeNode } from 'three/webgpu' */
 /** @import { BVHComputeData } from '../BVHComputeData.js' */
 import { DataUtils, Vector3, Vector4 } from 'three';
-import { UINT32_PER_NODE } from '../../core/Constants.js';
+import { BYTES_PER_NODE, UINT32_PER_NODE } from '../../core/Constants.js';
 import { IS_LEAF } from '../../core/utils/nodeBufferUtils.js';
 
 // The GPU node is four wide: the bounds of up to four children, stored per axis as the minimum of
 // each child on x, y and z and then the maximums, followed by two words per child.
 // The first word is the child's node index, a leaf's first triangle, or the BLAS entry node of a
 // TLAS leaf. The second is 0 for a node, or the leaf flags with the triangle count or object index.
-// The second word of the first child also holds the split axes that order the children.
 export const GPU_BYTES_PER_NODE = 128;
 const GPU_UINT32_PER_NODE = GPU_BYTES_PER_NODE / 4;
 const CHILD_DATA_OFFSET = 24;
-const SPLIT_AXES_SHIFT = 24;
 const LEAF_FLAG = 0x80000000;
 const TLAS_LEAF_FLAG = 0xC0000000;
 
@@ -51,50 +49,123 @@ function writeBounds( rootF32, srcNode, targetF32, n32, i ) {
 
 }
 
-// Collapses two levels of the binary tree into the children of one wide node. Writes the source
-// nodes of the children to "slots", or - 1 for an unused slot: the children of the left child take
-// slots 0 and 1 and those of the right child slots 2 and 3, with a leaf child taking the first slot
-// of its pair. A leaf "node" becomes the only child. Returns the split axes of the node, its left
-// child and its right child, two bits each, which give the order the binary tree is traversed in.
-// ponytail: a leaf child leaves a slot unused. Fill the slots by surface area if the nodes should be fuller.
-function collapseNode( rootU16, rootU32, node, slots ) {
+// Returns how the binary tree of a root collapses into wide nodes with the lowest surface area
+// heuristic cost, which is the total surface area of the wide nodes, following "Efficient
+// Incoherent Ray Traversal on GPUs Through Compressed Wide BVHs" by Ylitie et al. Entry
+// "4 * node + k - 1" is how many of the "k" child slots given to a node go to its left child, with
+// the rest going to its right child, or 0 if the node takes one slot as a wide node of its own.
+// Entry "4 * node" is the split of the four slots of the node as a wide node.
+const _collapseCache = /* @__PURE__ */ new WeakMap();
+function getCollapse( root ) {
 
-	const n32 = node * UINT32_PER_NODE;
-	slots.fill( - 1 );
-	if ( IS_LEAF( n32 * 2, rootU16 ) ) {
+	// cached so a tree packs into the same nodes after a refit changes its bounds
+	if ( _collapseCache.has( root ) ) {
 
-		slots[ 0 ] = node;
-		return 0;
+		return _collapseCache.get( root );
 
 	}
 
-	let axes = rootU32[ n32 + 7 ];
-	for ( let i = 0; i < 2; i ++ ) {
+	const rootU16 = new Uint16Array( root );
+	const rootU32 = new Uint32Array( root );
+	const rootF32 = new Float32Array( root );
+	const nodeCount = root.byteLength / BYTES_PER_NODE;
+	const cost = new Float32Array( 4 * nodeCount );
+	const collapse = new Uint8Array( 4 * nodeCount );
 
-		const child = i === 0 ? node + 1 : node + rootU32[ n32 + 6 ];
-		const c32 = child * UINT32_PER_NODE;
-		if ( IS_LEAF( c32 * 2, rootU16 ) ) {
+	// children follow their parent in the buffer so they are visited first
+	for ( let node = nodeCount - 1; node >= 0; node -- ) {
 
-			slots[ 2 * i ] = child;
+		const n32 = node * UINT32_PER_NODE;
+		if ( IS_LEAF( n32 * 2, rootU16 ) ) continue;
 
-		} else {
+		// the cost of giving the children of the node "k" slots between them
+		const n4 = 4 * node;
+		const l4 = 4 * ( node + 1 );
+		const r4 = 4 * ( node + rootU32[ n32 + 6 ] );
+		for ( let k = 2; k <= 4; k ++ ) {
 
-			slots[ 2 * i ] = child + 1;
-			slots[ 2 * i + 1 ] = child + rootU32[ c32 + 6 ];
-			axes |= rootU32[ c32 + 7 ] << ( 2 * i + 2 );
+			cost[ n4 + k - 1 ] = Infinity;
+			for ( let i = 1; i < k; i ++ ) {
+
+				const c = cost[ l4 + i - 1 ] + cost[ r4 + k - i - 1 ];
+				if ( c < cost[ n4 + k - 1 ] ) {
+
+					cost[ n4 + k - 1 ] = c;
+					collapse[ n4 + k - 1 ] = i;
+
+				}
+
+			}
+
+		}
+
+		// the cost of the node as a wide node
+		const dx = rootF32[ n32 + 3 ] - rootF32[ n32 ];
+		const dy = rootF32[ n32 + 4 ] - rootF32[ n32 + 1 ];
+		const dz = rootF32[ n32 + 5 ] - rootF32[ n32 + 2 ];
+		cost[ n4 ] = dx * dy + dy * dz + dz * dx + cost[ n4 + 3 ];
+		collapse[ n4 ] = collapse[ n4 + 3 ];
+
+		// use fewer of the slots where that costs less
+		for ( let k = 2; k <= 4; k ++ ) {
+
+			if ( cost[ n4 + k - 2 ] <= cost[ n4 + k - 1 ] ) {
+
+				cost[ n4 + k - 1 ] = cost[ n4 + k - 2 ];
+				collapse[ n4 + k - 1 ] = k === 2 ? 0 : collapse[ n4 + k - 2 ];
+
+			}
 
 		}
 
 	}
 
-	return axes;
+	_collapseCache.set( root, collapse );
+	return collapse;
+
+}
+
+// Writes the source nodes of the children of the wide node replacing "node" to "slots", and - 1 to
+// the unused slots. A leaf "node" becomes the only child.
+function collapseNode( rootU16, rootU32, collapse, node, slots ) {
+
+	let count = 0;
+	slots.fill( - 1 );
+	if ( IS_LEAF( node * UINT32_PER_NODE * 2, rootU16 ) ) {
+
+		slots[ 0 ] = node;
+
+	} else {
+
+		fill( node, 4, collapse[ 4 * node ] );
+
+	}
+
+	function fill( node, k, leftSlots ) {
+
+		if ( leftSlots === 0 ) {
+
+			slots[ count ++ ] = node;
+			return;
+
+		}
+
+		for ( let i = 0; i < 2; i ++ ) {
+
+			const child = i === 0 ? node + 1 : node + rootU32[ node * UINT32_PER_NODE + 6 ];
+			const childSlots = i === 0 ? leftSlots : k - leftSlots;
+			const isSlot = childSlots === 1 || IS_LEAF( child * UINT32_PER_NODE * 2, rootU16 );
+			fill( child, childSlots, isSlot ? 0 : collapse[ 4 * child + childSlots - 1 ] );
+
+		}
+
+	}
 
 }
 
 /**
  * Returns the number of wide nodes the subtree of binary node "node" packs into and the number of
- * stack entries needed to traverse them: a node pushes all of its children and the others wait on
- * the stack while one is traversed.
+ * stack entries needed to traverse them, which is one per node above the child being traversed.
  *
  * @private
  * @param {ArrayBuffer} root - A single BVH root's packed node buffer.
@@ -105,6 +176,7 @@ export function getPackedSubtreeInfo( root, node = 0 ) {
 
 	const rootU16 = new Uint16Array( root );
 	const rootU32 = new Uint32Array( root );
+	const collapse = getCollapse( root );
 	let nodeCount = 0;
 	const stackDepth = visit( node );
 	return { nodeCount, stackDepth };
@@ -112,26 +184,22 @@ export function getPackedSubtreeInfo( root, node = 0 ) {
 	function visit( node ) {
 
 		const slots = [ 0, 0, 0, 0 ];
-		collapseNode( rootU16, rootU32, node, slots );
+		collapseNode( rootU16, rootU32, collapse, node, slots );
 		nodeCount ++;
 
-		let childCount = 0;
-		let childDepth = 0;
+		let stackDepth = 0;
 		for ( let i = 0; i < 4; i ++ ) {
 
 			const child = slots[ i ];
-			if ( child === - 1 ) continue;
+			if ( child !== - 1 && ! IS_LEAF( child * UINT32_PER_NODE * 2, rootU16 ) ) {
 
-			childCount ++;
-			if ( ! IS_LEAF( child * UINT32_PER_NODE * 2, rootU16 ) ) {
-
-				childDepth = Math.max( childDepth, visit( child ) );
+				stackDepth = Math.max( stackDepth, 1 + visit( child ) );
 
 			}
 
 		}
 
-		return Math.max( childCount, childCount - 1 + childDepth );
+		return stackDepth;
 
 	}
 
@@ -147,6 +215,7 @@ function packNodes( root, node, nodeWriteOffset, target, writeLeaf ) {
 	const rootU16 = new Uint16Array( root );
 	const rootU32 = new Uint32Array( root );
 	const rootF32 = new Float32Array( root );
+	const collapse = getCollapse( root );
 	visit( node );
 
 	function visit( node ) {
@@ -154,17 +223,19 @@ function packNodes( root, node, nodeWriteOffset, target, writeLeaf ) {
 		const index = nodeWriteOffset ++;
 		const n32 = index * GPU_UINT32_PER_NODE;
 		const slots = [ 0, 0, 0, 0 ];
-		const axes = collapseNode( rootU16, rootU32, node, slots );
+		collapseNode( rootU16, rootU32, collapse, node, slots );
 		for ( let i = 0; i < 4; i ++ ) {
 
-			// an unused slot repeats the bounds of the other child of its pair so their union is unchanged
 			const child = slots[ i ];
-			const sibling = slots[ i ^ 1 ];
-			const boundsNode = child !== - 1 ? child : sibling !== - 1 ? sibling : slots[ 0 ];
 			const c32 = n32 + CHILD_DATA_OFFSET + 2 * i;
-			writeBounds( rootF32, boundsNode, targetF32, n32, i );
-
 			if ( child === - 1 ) {
+
+				for ( let c = 0; c < 3; c ++ ) {
+
+					targetF32[ n32 + 4 * c + i ] = 1;
+					targetF32[ n32 + 4 * c + i + 12 ] = - 1;
+
+				}
 
 				if ( writeLeaf ) {
 
@@ -175,6 +246,7 @@ function packNodes( root, node, nodeWriteOffset, target, writeLeaf ) {
 
 			} else if ( IS_LEAF( child * UINT32_PER_NODE * 2, rootU16 ) ) {
 
+				writeBounds( rootF32, child, targetF32, n32, i );
 				if ( writeLeaf ) {
 
 					writeLeaf( child, targetU32, c32 );
@@ -183,6 +255,7 @@ function packNodes( root, node, nodeWriteOffset, target, writeLeaf ) {
 
 			} else {
 
+				writeBounds( rootF32, child, targetF32, n32, i );
 				const childIndex = visit( child );
 				if ( writeLeaf ) {
 
@@ -192,12 +265,6 @@ function packNodes( root, node, nodeWriteOffset, target, writeLeaf ) {
 				}
 
 			}
-
-		}
-
-		if ( writeLeaf ) {
-
-			targetU32[ n32 + CHILD_DATA_OFFSET + 1 ] |= axes << SPLIT_AXES_SHIFT;
 
 		}
 

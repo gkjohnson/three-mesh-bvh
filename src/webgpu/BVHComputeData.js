@@ -431,9 +431,8 @@ export class BVHComputeData {
 
 		}
 
-		// The stack holds the TLAS entries waiting while a cluster's BLAS is traversed, which a TLAS leaf
-		// enters by pushing one entry.
-		const maxTraversalDepth = tlasInfo.stackDepth + Math.max( maxSubtreeStackDepth, 1 );
+		// the stack holds the TLAS entries waiting while a cluster's BLAS is traversed
+		const maxTraversalDepth = tlasInfo.stackDepth + maxSubtreeStackDepth;
 		if ( maxTraversalDepth > BVH_STACK_DEPTH.value ) {
 
 			throw new Error( 'BVHComputeData: BVH depth overruns the compute stack depth.' );

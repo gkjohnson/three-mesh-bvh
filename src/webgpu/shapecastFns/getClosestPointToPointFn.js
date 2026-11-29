@@ -25,45 +25,8 @@ export function getClosestPointToPointFn( bvhData ) {
 		shapeStruct: 'vec3f',
 		resultStruct: pointQueryResultStruct,
 
-		boundsOrderFn: wgslTagFn/* wgsl */`
-			fn cppBoundsOrder( shape: vec3f, splitAxis: u32, left: ${ bvhNodeBoundsStruct }, right: ${ bvhNodeBoundsStruct } ) -> bool {
-
-				let toWorld = ${ scratchToWorldMat };
-				let absX = abs( toWorld[ 0 ].xyz );
-				let absY = abs( toWorld[ 1 ].xyz );
-				let absZ = abs( toWorld[ 2 ].xyz );
-
-				// squared distance from the point to each bounds in world space
-				let lMin = vec3f( left.min[ 0 ], left.min[ 1 ], left.min[ 2 ] );
-				let lMax = vec3f( left.max[ 0 ], left.max[ 1 ], left.max[ 2 ] );
-				let lHalf = ( lMax - lMin ) * 0.5;
-				let lCenter = ( toWorld * vec4f( ( lMin + lMax ) * 0.5, 1.0 ) ).xyz;
-				let lExtent = absX * lHalf.x + absY * lHalf.y + absZ * lHalf.z;
-				let lDelta = shape - clamp( shape, lCenter - lExtent, lCenter + lExtent );
-
-				let rMin = vec3f( right.min[ 0 ], right.min[ 1 ], right.min[ 2 ] );
-				let rMax = vec3f( right.max[ 0 ], right.max[ 1 ], right.max[ 2 ] );
-				let rHalf = ( rMax - rMin ) * 0.5;
-				let rCenter = ( toWorld * vec4f( ( rMin + rMax ) * 0.5, 1.0 ) ).xyz;
-				let rExtent = absX * rHalf.x + absY * rHalf.y + absZ * rHalf.z;
-				let rDelta = shape - clamp( shape, rCenter - rExtent, rCenter + rExtent );
-
-				// the nearer child is traversed first
-				return dot( lDelta, lDelta ) <= dot( rDelta, rDelta );
-
-			}
-		`,
-
-		intersectsBoundsFn: wgslTagFn/* wgsl */`
-			fn cppIntersectsBounds( shape: vec3f, bounds: ${ bvhNodeBoundsStruct }, result: ptr<function, ${ pointQueryResultStruct }> ) -> u32 {
-
-				// return 1u;
-				// we need to check this no matter what if the result has not been found yet
-				if ( ! result.found ) {
-
-					return 1u;
-
-				}
+		boundsDistanceFn: wgslTagFn/* wgsl */`
+			fn cppBoundsDistance( shape: vec3f, bounds: ${ bvhNodeBoundsStruct }, result: ptr<function, ${ pointQueryResultStruct }> ) -> f32 {
 
 				let toWorld = ${ scratchToWorldMat };
 
@@ -80,9 +43,10 @@ export function getClosestPointToPointFn( bvhData ) {
 				let worldMin = worldCenter - worldHalfExtent;
 				let worldMax = worldCenter + worldHalfExtent;
 
-				// intersect if the distance to the bounds is not bigger than the already found
+				// skip the bounds farther than the closest point so far
 				let d = shape - clamp( shape, worldMin, worldMax );
-				return select( 0u, 1u, dot( d, d ) < result.distanceSq );
+				let distanceSq = dot( d, d );
+				return select( distanceSq, - 1.0, result.found && distanceSq >= result.distanceSq );
 
 			}
 		`,

@@ -26,12 +26,11 @@ export function getRaycastAnyHitFn( bvhData ) {
 		name: 'bvh_RaycastAnyHit',
 		shapeStruct: rayStruct,
 
-		intersectsNodeFn: wgslTagFn/* wgsl */`
-			fn rayIntersectsNodeAnyHit( ray: ${ rayStruct }, node: ${ bvhNodeStruct } ) -> u32 {
+		nodeDistanceFn: wgslTagFn/* wgsl */`
+			fn rayNodeDistanceAnyHit( ray: ${ rayStruct }, node: ${ bvhNodeStruct } ) -> vec4f {
 
 				let dist = ${ rayNodeDistance }( ray, node ) * ${ scratchRayScalar };
-				let hit = ( dist >= vec4f( 0.0 ) ) & ( vec4<bool>( ray.maxDist <= 0.0 ) | ( dist < vec4f( ray.maxDist ) ) );
-				return dot( vec4u( hit ), vec4u( 1u, 2u, 4u, 8u ) );
+				return select( dist, vec4f( - 1.0 ), vec4<bool>( ray.maxDist > 0.0 ) & ( dist >= vec4f( ray.maxDist ) ) );
 
 			}
 		`,
