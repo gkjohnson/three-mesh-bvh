@@ -121,7 +121,8 @@ constructor(
 
 		// When true, a [MeshBVH](MeshBVH) is automatically built for any
 		// object that does not already have `geometry.boundsTree` set,
-		// using the `SAH` split strategy for faster GPU traversal.
+		// using the `SAH` split strategy and 4 triangles per leaf for faster
+		// GPU traversal.
 		autogenerateBvh = true: boolean,
 	}
 )

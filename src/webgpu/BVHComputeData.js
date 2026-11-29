@@ -20,6 +20,10 @@ import { getTriangleIndicesFn, getVertexFn, getVertexPositionFn } from './shapec
 import { getClosestPointToPointFn } from './shapecastFns/getClosestPointToPointFn.js';
 import { SAH } from '../core/Constants.js';
 import { ClusteredBVH } from './ClusteredBVH.js';
+
+// The triangles per leaf that the generated BVHs aim for. A leaf is stored in its parent node, so
+// smaller leaves than the CPU default of 10 trade more nodes for fewer triangle tests per ray.
+const TARGET_LEAF_SIZE = 4;
 import { BVH_STACK_DEPTH } from './tsl/constants.js';
 import { forEachInstance } from '../utils/InstanceUtilities.js';
 
@@ -149,7 +153,8 @@ export class BVHComputeData {
 	 * and `'4x16float'` stores four half floats in two words (colors) and unpacks to a `vec4f`.
 	 * @param {boolean} [options.autogenerateBvh=true]
 	 * When true, a {@link MeshBVH} is automatically built for any object that does not
-	 * already have `geometry.boundsTree` set, using the `SAH` split strategy for faster GPU traversal.
+	 * already have `geometry.boundsTree` set, using the `SAH` split strategy
+	 * and 4 triangles per leaf for faster GPU traversal.
 	 */
 	constructor( objects, options = {} ) {
 
@@ -671,7 +676,7 @@ export class BVHComputeData {
 			if ( bvh === null && autogenerateBvh ) {
 
 				const id = object.uuid;
-				bvh = _bvhCache.get( id ) || new SkinnedMeshBVH( object, { strategy: SAH } );
+				bvh = _bvhCache.get( id ) || new SkinnedMeshBVH( object, { strategy: SAH, targetLeafSize: TARGET_LEAF_SIZE } );
 				_bvhCache.set( id, bvh );
 
 			}
@@ -686,7 +691,7 @@ export class BVHComputeData {
 			if ( bvh === null && autogenerateBvh ) {
 
 				const id = `batched_${ object.geometry.uuid }_${ range.start }_${ range.count }`;
-				bvh = _bvhCache.get( id ) || new MeshBVH( object.geometry, { strategy: SAH, range: { ...rangeTarget } } );
+				bvh = _bvhCache.get( id ) || new MeshBVH( object.geometry, { strategy: SAH, targetLeafSize: TARGET_LEAF_SIZE, range: { ...rangeTarget } } );
 				_bvhCache.set( id, bvh );
 
 			}
@@ -703,7 +708,7 @@ export class BVHComputeData {
 			if ( bvh === null && autogenerateBvh ) {
 
 				const id = geometry.uuid;
-				bvh = _bvhCache.get( id ) || new MeshBVH( geometry, { strategy: SAH } );
+				bvh = _bvhCache.get( id ) || new MeshBVH( geometry, { strategy: SAH, targetLeafSize: TARGET_LEAF_SIZE } );
 				_bvhCache.set( id, bvh );
 
 			}
