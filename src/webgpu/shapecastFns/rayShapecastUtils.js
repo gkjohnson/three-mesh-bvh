@@ -81,3 +81,37 @@ export const rayNodeDistance = wgslTagFn/* wgsl */`
 
 	}
 `;
+
+// Returns the distance along the ray to a triangle in x, the barycoords of "b" and "c" in yz and
+// the determinant in w, which is positive for a front face and 0 where the ray misses the triangle
+// or is parallel to it. A hit behind the ray origin has a negative distance.
+export const rayTriangleDistance = wgslTagFn/* wgsl */`
+	fn bvh_rayTriangleDistance( origin: vec3f, direction: vec3f, a: vec3f, b: vec3f, c: vec3f ) -> vec4f {
+
+		const DET_EPSILON = 1e-15;
+
+		let edge1 = b - a;
+		let edge2 = c - a;
+		let n = cross( edge1, edge2 );
+		let det = - dot( direction, n );
+		if ( abs( det ) < DET_EPSILON ) {
+
+			return vec4f( 0.0 );
+
+		}
+
+		let invdet = 1.0 / det;
+		let AO = origin - a;
+		let DAO = cross( AO, direction );
+		let u = dot( edge2, DAO ) * invdet;
+		let v = - dot( edge1, DAO ) * invdet;
+		if ( u < 0.0 || u > 1.0 || v < 0.0 || u + v > 1.0 ) {
+
+			return vec4f( 0.0 );
+
+		}
+
+		return vec4f( dot( AO, n ) * invdet, u, v, det );
+
+	}
+`;
