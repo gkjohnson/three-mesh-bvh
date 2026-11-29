@@ -154,11 +154,20 @@ getShapecastFn(
 		// for resetting or initializing necessary module variables.
 		prefixFn?: function | null,
 
-		// function node controlling left/right child traversal order.
-		boundsOrderFn?: function | null,
-
 		// function node testing the shape against a BVH node's bounds.
-		intersectsBoundsFn: function,
+		intersectsBoundsFn?: function,
+
+		// function node returning the distance from the shape to a BVH
+		// node's bounds, or a negative value if they are not
+		// intersected. Replaces `intersectsBoundsFn` and traverses the
+		// nearest bounds first.
+		boundsDistanceFn?: function | null,
+
+		// function node returning the `boundsDistanceFn` distances to
+		// the bounds of the four children of a `BVHNode` as a `vec4f`.
+		// Replaces `boundsDistanceFn` where the four tests can be
+		// vectorized.
+		nodeDistanceFn?: function | null,
 
 		// function node testing a leaf triangle range, called with the
 		// shape, the range's triangle offset and count, the

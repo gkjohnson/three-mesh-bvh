@@ -5,6 +5,10 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
+### Changed
+- BVHComputeData: The BVH is packed into four wide nodes that store their leaves, for faster ray queries and less than half the node memory.
+- BVHComputeData: "getShapecastFn" takes "boundsDistanceFn" or "nodeDistanceFn" to traverse the nearest bounds first in place of "boundsOrderFn", which is removed.
+
 ### Fixed
 - wgslTagFn: Reading a function call's type before the function node is set up throwing an error.
 - LineLoopBVH: Closing the loop to the vertex after the draw range rather than its first vertex.

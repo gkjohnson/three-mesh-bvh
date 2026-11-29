@@ -94,6 +94,17 @@ describe.skipIf( ! process.env.BVH_WEBGPU_TESTS )( 'WebGPU shapecast', () => {
 
 	} );
 
+	it( 'matches CPU raycasts against overlapping meshes, before and after their transforms update', async () => {
+
+		const { before, after } = await page.evaluate( () => window.testSceneRays() );
+		expect( before.hits ).toBeGreaterThan( 50 );
+		expect( after.hits ).toBeGreaterThan( 50 );
+		expect( before.mismatches ).toBe( 0 );
+		expect( after.mismatches ).toBe( 0 );
+		expect( errors ).toEqual( [] );
+
+	} );
+
 	it( 'reads vertices packed without padding through getVertex, getVertexPosition, sampleTrianglePoint and raycasts', async () => {
 
 		const { values, expected } = await page.evaluate( () => window.testGetVertex() );
