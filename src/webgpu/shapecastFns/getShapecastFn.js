@@ -5,6 +5,26 @@ import { bvhNodeStruct, bvhNodeBoundsStruct } from '../tsl/structs.js';
 import { BVH_STACK_DEPTH } from '../tsl/constants.js';
 import { NOT_INTERSECTED, STOP_TRAVERSAL } from '../../core/Constants.js';
 
+// the flags of a leaf child and of an unused child, as written by "packBVHBufferUtils"
+const LEAF_FLAG = 0x80000000;
+const EMPTY_CHILD = LEAF_FLAG;
+
+const childBounds = wgslTagFn/* wgsl */`
+	fn bvh_childBounds( node: ${ bvhNodeStruct }, i: u32 ) -> ${ bvhNodeBoundsStruct } {
+
+		var result: ${ bvhNodeBoundsStruct };
+		for ( var c = 0; c < 3; c ++ ) {
+
+			result.min[ c ] = node.boundsMin[ c ][ i ];
+			result.max[ c ] = node.boundsMax[ c ][ i ];
+
+		}
+
+		return result;
+
+	}
+`;
+
 /**
  * Builds a WGSL shapecast function that traverses the TLAS and per-cluster BLAS in a single
  * merged stack/loop for a custom shape type. The returned function signature is:
@@ -34,26 +54,6 @@ import { NOT_INTERSECTED, STOP_TRAVERSAL } from '../../core/Constants.js';
  * @param {Function|null} [options.resetShapeFn] - function node called after each BLAS traversal to reset any per-object state set by `transformShapeFn`.
  * @returns {Function} TSL function node for the traversal.
  */
-// the flags of a leaf child and of an unused child, as written by "packBVHBufferUtils"
-const LEAF_FLAG = 0x80000000;
-const EMPTY_CHILD = LEAF_FLAG;
-
-const childBounds = wgslTagFn/* wgsl */`
-	fn bvh_childBounds( node: ${ bvhNodeStruct }, i: u32 ) -> ${ bvhNodeBoundsStruct } {
-
-		var result: ${ bvhNodeBoundsStruct };
-		for ( var c = 0; c < 3; c ++ ) {
-
-			result.min[ c ] = node.boundsMin[ c ][ i ];
-			result.max[ c ] = node.boundsMax[ c ][ i ];
-
-		}
-
-		return result;
-
-	}
-`;
-
 export function getShapecastFn( bvhData, options ) {
 
 	// TODO: test with and verify use with TSL Fn - both passing them as arguments,
