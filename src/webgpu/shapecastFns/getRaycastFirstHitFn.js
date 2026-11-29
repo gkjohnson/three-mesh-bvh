@@ -1,7 +1,7 @@
 /** @import { BVHComputeData } from '../BVHComputeData.js' */
 import { float } from 'three/tsl';
 import { wgslTagFn } from '../nodes/WGSLTagFnNode.js';
-import { rayStruct, rayIntersectionResultStruct, bvhNodeStruct, bvhNodeBoundsStruct } from '../tsl/structs.js';
+import { rayStruct, rayIntersectionResultStruct, bvhNodeBoundsStruct } from '../tsl/structs.js';
 import { intersectRayTriangle } from '../tsl/fns.js';
 import { rayBoundsDistance } from './rayShapecastUtils.js';
 
@@ -27,7 +27,7 @@ export function getRaycastFirstHitFn( bvhData ) {
 		resultStruct: rayIntersectionResultStruct,
 
 		boundsOrderFn: wgslTagFn/* wgsl */`
-			fn getBoundsOrder( ray: ${ rayStruct }, splitAxis: u32, node: ${ bvhNodeStruct } ) -> bool {
+			fn getBoundsOrder( ray: ${ rayStruct }, splitAxis: u32, a: ${ bvhNodeBoundsStruct }, b: ${ bvhNodeBoundsStruct } ) -> bool {
 
 				return ray.direction[ splitAxis ] >= 0.0;
 

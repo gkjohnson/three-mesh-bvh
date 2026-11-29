@@ -6,17 +6,16 @@ export const bvhNodeBoundsStruct = new StructTypeNode( {
 }, 'BVHBoundingBox' );
 bvhNodeBoundsStruct.getLength = () => 6;
 
-// an internal node stores the bounds of both its children so they are tested where the parent is
-// fetched. A leaf's bounds live in its parent and its own bounds fields are unused.
+// A node is four wide and stores the bounds of its children so they are tested where the node is
+// fetched. "children" holds a child's node index, first triangle, or BLAS entry node in x. y is 0 for
+// a node, or has the top bit set for a leaf with the triangle count or object index in the low bits.
+// An unused child is a leaf without triangles. Bits 24 to 29 of the first child's y hold the split
+// axes that order the children.
 export const bvhNodeStruct = new StructTypeNode( {
-	leftBounds: 'BVHBoundingBox',
-	rightBounds: 'BVHBoundingBox',
-	rightChildOrTriangleOffset: 'uint',
-	splitAxisOrTriangleCount: 'uint',
-	_alignment0: 'uint',
-	_alignment1: 'uint',
+	bounds: 'array<BVHBoundingBox, 4>',
+	children: 'array<vec2u, 4>',
 }, 'BVHNode' );
-bvhNodeStruct.getLength = () => 2 * bvhNodeBoundsStruct.getLength() + 4;
+bvhNodeStruct.getLength = () => 4 * bvhNodeBoundsStruct.getLength() + 8;
 
 // "indexOffset" and "attributesOffset" are where the object's geometry index and vertex attributes
 // start in the geometry buffer, in 32-bit words. Triangle and vertex indices are relative to them.

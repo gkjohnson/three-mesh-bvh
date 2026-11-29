@@ -1,6 +1,7 @@
 /** @import { StructTypeNode } from 'three/webgpu' */
 /** @import { BVHComputeData } from '../BVHComputeData.js' */
 import { wgslTagCode, wgslTagFn } from '../nodes/WGSLTagFnNode.js';
+import { bvhNodeBoundsStruct } from '../tsl/structs.js';
 import { BVH_STACK_DEPTH } from '../tsl/constants.js';
 import { NOT_INTERSECTED, STOP_TRAVERSAL } from '../../core/Constants.js';
 
@@ -16,7 +17,8 @@ import { NOT_INTERSECTED, STOP_TRAVERSAL } from '../../core/Constants.js';
  * @param {StructTypeNode} options.shapeStruct - TSL struct or definition describing the query shape.
  * @param {StructTypeNode|null} [options.resultStruct] - TSL struct for the accumulated result, or null.
  * @param {Function|null} [options.prefixFn] - function node that runs before the bvh traversal - useful for resetting or initializing necessary module variables.
- * @param {Function|null} [options.boundsOrderFn] - function node controlling left/right child traversal order.
+ * @param {Function|null} [options.boundsOrderFn] - function node controlling child traversal order, called with the shape,
+ * the axis that splits two sets of children and the bounds of each set. Returns whether to traverse the first set first.
  * @param {Function} options.intersectsBoundsFn - function node testing the shape against a BVH node's bounds.
  * @param {Function} options.intersectRangeFn - function node testing a leaf triangle range, called with the shape,
  * the range's triangle offset and count, the "indexOffset" and "attributesOffset" of the geometry being traversed
@@ -30,6 +32,26 @@ import { NOT_INTERSECTED, STOP_TRAVERSAL } from '../../core/Constants.js';
  * @param {Function|null} [options.resetShapeFn] - function node called after each BLAS traversal to reset any per-object state set by `transformShapeFn`.
  * @returns {Function} TSL function node for the traversal.
  */
+// the flags of a leaf child and of an unused child, as written by "packBVHBufferUtils"
+const LEAF_FLAG = 0x80000000;
+const EMPTY_CHILD = LEAF_FLAG;
+
+const unionBounds = wgslTagFn/* wgsl */`
+	fn bvh_unionBounds( a: ${ bvhNodeBoundsStruct }, b: ${ bvhNodeBoundsStruct } ) -> ${ bvhNodeBoundsStruct } {
+
+		var result: ${ bvhNodeBoundsStruct };
+		for ( var i = 0; i < 3; i ++ ) {
+
+			result.min[ i ] = min( a.min[ i ], b.min[ i ] );
+			result.max[ i ] = max( a.max[ i ], b.max[ i ] );
+
+		}
+
+		return result;
+
+	}
+`;
+
 export function getShapecastFn( bvhData, options ) {
 
 	// TODO: test with and verify use with TSL Fn - both passing them as arguments,
@@ -83,21 +105,27 @@ export function getShapecastFn( bvhData, options ) {
 
 	}
 
-	let leftToRightSnippet = '';
+	const resultPtrSnippet = resultStruct ? wgslTagCode/* wgsl */`result: ptr<function, ${ resultStruct }>` : '';
+	const resultArg = resultStruct ? 'result' : '';
+
+	// The children of a node are two pairs. "boundsOrderFn" orders the pairs and the children of each.
+	let orderSnippet = '';
 	if ( boundsOrderFn ) {
 
-		leftToRightSnippet = wgslTagCode/* wgsl */`
-			let leftToRight = ${ boundsOrderFn }( localShape, splitAxis, node );
-			c1 = select( rightIndex, leftIndex, leftToRight );
-			c2 = select( leftIndex, rightIndex, leftToRight );
-			hit1 = select( hitRight, hitLeft, leftToRight );
-			hit2 = select( hitLeft, hitRight, leftToRight );
+		orderSnippet = wgslTagCode/* wgsl */`
+			let axes = ( *node ).children[ 0 ].y >> 24u;
+			pairOrder = ${ boundsOrderFn }( localShape, axes & 3u, ${ unionBounds }( b0, b1 ), ${ unionBounds }( b2, b3 ) );
+			leftOrder = ${ boundsOrderFn }( localShape, ( axes >> 2u ) & 3u, b0, b1 );
+			rightOrder = ${ boundsOrderFn }( localShape, ( axes >> 4u ) & 3u, b2, b3 );
 		`;
 
 	}
 
-	const resultPtrSnippet = resultStruct ? wgslTagCode/* wgsl */`result: ptr<function, ${ resultStruct }>` : '';
-	const resultArg = resultStruct ? 'result' : '';
+	// tests the bounds of every used child
+	const [ hit0, hit1, hit2, hit3 ] = [ 0, 1, 2, 3 ].map( i => wgslTagCode/* wgsl */`
+		let b${ i } = ( *node ).bounds[ ${ i } ];
+		hits |= u32( ( *node ).children[ ${ i } ].y != ${ EMPTY_CHILD }u && ${ intersectsBoundsFn }( localShape, b${ i }, ${ resultArg } ) != 0u ) << ${ i }u;
+	` );
 
 	// The TLAS and per-cluster BLAS are traversed with a single shared stack and loop. A thread
 	// inside a cluster's BLAS ( using its transformed localShape ) and a thread still in the TLAS
@@ -113,8 +141,7 @@ export function getShapecastFn( bvhData, options ) {
 
 			var isTLAS = true;
 			var pointer: i32 = 0;
-			var stack: array<u32, ${ BVH_STACK_DEPTH }>;
-			stack[ 0 ] = 0u;
+			var stack: array<vec2u, ${ BVH_STACK_DEPTH }>;
 
 			var blasDidHit: bool = false;
 			var objectIndex: u32 = 0;
@@ -154,23 +181,19 @@ export function getShapecastFn( bvhData, options ) {
 
 				}
 
-				// a node's bounds were tested by its parent, so the popped node is always entered
-				let nodeIndex = stack[ pointer ];
-				let node = ${ nodes }[ nodeIndex ];
+				// an entry is a child of a node, whose bounds the node has already tested
+				let entry = stack[ pointer ];
 				pointer = pointer - 1;
 
-				let infoX = node.splitAxisOrTriangleCount;
-				let infoY = node.rightChildOrTriangleOffset;
-				let isLeaf = ( infoX & 0xffff0000u ) != 0u;
-
+				let isLeaf = entry.y >= ${ LEAF_FLAG }u;
 				if ( isLeaf ) {
 
 					if ( isTLAS ) {
 
-						// the leaf encodes the object index in the low 24 bits of infoX
-						// and the cluster subtree's absolute node offset in infoY, which is pushed
-						// directly as the BLAS entry node. Each TLAS leaf references one cluster.
-						objectIndex = infoX & 0x00ffffffu;
+						// the leaf encodes the object index in the low 24 bits and the node index of
+						// the cluster subtree, which is pushed directly as the BLAS entry node. Each
+						// TLAS leaf references one cluster.
+						objectIndex = entry.y & 0x00ffffffu;
 
 						let objectRecord = ${ objects }[ objectIndex ];
 						if ( objectRecord.visible != 0u ) {
@@ -192,7 +215,7 @@ export function getShapecastFn( bvhData, options ) {
 								attributesOffset = objectRecord.attributesOffset;
 
 								pointer = pointer + 1;
-								stack[ pointer ] = infoY;
+								stack[ pointer ] = vec2u( entry.x, 0u );
 
 							}
 
@@ -200,8 +223,8 @@ export function getShapecastFn( bvhData, options ) {
 
 					} else {
 
-						let count = infoX & 0x0000ffffu;
-						let offset = infoY;
+						let count = entry.y & 0x0000ffffu;
+						let offset = entry.x;
 						// Cast bool callbacks to u32 to preserve their existing hit / miss behavior.
 						let rangeResult = u32( ${ intersectRangeFn }( localShape, offset, count, indexOffset, attributesOffset, ${ resultArg } ) );
 						blasDidHit = rangeResult != ${ NOT_INTERSECTED }u || blasDidHit;
@@ -217,30 +240,31 @@ export function getShapecastFn( bvhData, options ) {
 
 				} else {
 
-					// test both children here, pushing the farther one first so the nearer is popped next
-					let leftIndex = nodeIndex + 1u;
-					let splitAxis = infoX & 0x0000ffffu;
-					let rightIndex = nodeIndex + infoY;
-					let hitLeft = ${ intersectsBoundsFn }( localShape, node.leftBounds, ${ resultArg } ) != 0u;
-					let hitRight = ${ intersectsBoundsFn }( localShape, node.rightBounds, ${ resultArg } ) != 0u;
+					// test every child here, pushing the farther ones first so the nearest is popped next
+					let node = &${ nodes }[ entry.x ];
+					var hits = 0u;
+					${ hit0 }
+					${ hit1 }
+					${ hit2 }
+					${ hit3 }
 
-					var c1 = rightIndex;
-					var c2 = leftIndex;
-					var hit1 = hitRight;
-					var hit2 = hitLeft;
-					${ leftToRightSnippet }
+					var pairOrder = false;
+					var leftOrder = false;
+					var rightOrder = false;
+					${ orderSnippet }
 
-					if ( hit2 ) {
+					let l = select( 1u, 0u, leftOrder );
+					let r = select( 3u, 2u, rightOrder );
+					let order = select( vec4u( r, 5u - r, l, 1u - l ), vec4u( l, 1u - l, r, 5u - r ), pairOrder );
+					for ( var i = 3; i >= 0; i -- ) {
 
-						pointer = pointer + 1;
-						stack[ pointer ] = c2;
+						let child = order[ i ];
+						if ( ( ( hits >> child ) & 1u ) != 0u ) {
 
-					}
+							pointer = pointer + 1;
+							stack[ pointer ] = ( *node ).children[ child ];
 
-					if ( hit1 ) {
-
-						pointer = pointer + 1;
-						stack[ pointer ] = c1;
+						}
 
 					}
 
