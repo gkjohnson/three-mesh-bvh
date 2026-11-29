@@ -17,11 +17,11 @@ import { NOT_INTERSECTED, STOP_TRAVERSAL } from '../../core/Constants.js';
  * @param {StructTypeNode} options.shapeStruct - TSL struct or definition describing the query shape.
  * @param {StructTypeNode|null} [options.resultStruct] - TSL struct for the accumulated result, or null.
  * @param {Function|null} [options.prefixFn] - function node that runs before the bvh traversal - useful for resetting or initializing necessary module variables.
- * @param {Function|null} [options.boundsOrderFn] - function node controlling child traversal order, called with the shape,
- * the axis that splits two sets of children and the bounds of each set. Returns whether to traverse the first set first.
  * @param {Function} [options.intersectsBoundsFn] - function node testing the shape against a BVH node's bounds.
- * @param {Function|null} [options.intersectsNodeFn] - function node testing the shape against the bounds of the four children of
- * a `BVHNode` at once, returning a bit per intersected child. Replaces `intersectsBoundsFn` where the tests can be vectorized.
+ * @param {Function|null} [options.boundsDistanceFn] - function node returning the distance from the shape to a BVH node's bounds, or
+ * a negative value if they are not intersected. Replaces `intersectsBoundsFn` and traverses the nearest bounds first.
+ * @param {Function|null} [options.nodeDistanceFn] - function node returning the `boundsDistanceFn` distances to the bounds of the four
+ * children of a `BVHNode` as a `vec4f`. Replaces `boundsDistanceFn` where the four tests can be vectorized.
  * @param {Function} options.intersectRangeFn - function node testing a leaf triangle range, called with the shape,
  * the range's triangle offset and count, the "indexOffset" and "attributesOffset" of the geometry being traversed
  * to pass to `fns.getTriangleIndices` and `fns.getVertexPosition`, and the result.
@@ -54,22 +54,6 @@ const childBounds = wgslTagFn/* wgsl */`
 	}
 `;
 
-const unionBounds = wgslTagFn/* wgsl */`
-	fn bvh_unionBounds( a: ${ bvhNodeBoundsStruct }, b: ${ bvhNodeBoundsStruct } ) -> ${ bvhNodeBoundsStruct } {
-
-		var result: ${ bvhNodeBoundsStruct };
-		for ( var i = 0; i < 3; i ++ ) {
-
-			result.min[ i ] = min( a.min[ i ], b.min[ i ] );
-			result.max[ i ] = max( a.max[ i ], b.max[ i ] );
-
-		}
-
-		return result;
-
-	}
-`;
-
 export function getShapecastFn( bvhData, options ) {
 
 	// TODO: test with and verify use with TSL Fn - both passing them as arguments,
@@ -83,9 +67,9 @@ export function getShapecastFn( bvhData, options ) {
 		resultStruct = null,
 
 		prefixFn = null,
-		boundsOrderFn = null,
 		intersectsBoundsFn = null,
-		intersectsNodeFn = null,
+		boundsDistanceFn = null,
+		nodeDistanceFn = null,
 		intersectRangeFn,
 		transformShapeFn = null,
 		transformResultFn = null,
@@ -127,31 +111,31 @@ export function getShapecastFn( bvhData, options ) {
 	const resultPtrSnippet = resultStruct ? wgslTagCode/* wgsl */`result: ptr<function, ${ resultStruct }>` : '';
 	const resultArg = resultStruct ? 'result' : '';
 
-	// The children of a node are two pairs. "boundsOrderFn" orders the pairs and the children of each.
-	let orderSnippet = '';
-	if ( boundsOrderFn ) {
+	// The distance to the bounds of each child of a node, negative where they are not intersected
+	let distSnippet;
+	if ( nodeDistanceFn ) {
 
-		orderSnippet = wgslTagCode/* wgsl */`
-			let axes = node.children[ 0 ].y >> 24u;
-			pairOrder = ${ boundsOrderFn }( localShape, axes & 3u, ${ unionBounds }( ${ childBounds }( node, 0 ), ${ childBounds }( node, 1 ) ), ${ unionBounds }( ${ childBounds }( node, 2 ), ${ childBounds }( node, 3 ) ) );
-			leftOrder = ${ boundsOrderFn }( localShape, ( axes >> 2u ) & 3u, ${ childBounds }( node, 0 ), ${ childBounds }( node, 1 ) );
-			rightOrder = ${ boundsOrderFn }( localShape, ( axes >> 4u ) & 3u, ${ childBounds }( node, 2 ), ${ childBounds }( node, 3 ) );
-		`;
+		distSnippet = wgslTagCode/* wgsl */`${ nodeDistanceFn }( localShape, node, ${ resultArg } )`;
+
+	} else if ( boundsDistanceFn ) {
+
+		distSnippet = wgslTagCode/* wgsl */`vec4f(
+			${ boundsDistanceFn }( localShape, ${ childBounds }( node, 0 ), ${ resultArg } ),
+			${ boundsDistanceFn }( localShape, ${ childBounds }( node, 1 ), ${ resultArg } ),
+			${ boundsDistanceFn }( localShape, ${ childBounds }( node, 2 ), ${ resultArg } ),
+			${ boundsDistanceFn }( localShape, ${ childBounds }( node, 3 ), ${ resultArg } ),
+		)`;
+
+	} else {
+
+		distSnippet = wgslTagCode/* wgsl */`select( vec4f( - 1.0 ), vec4f( 0.0 ), vec4<bool>(
+			${ intersectsBoundsFn }( localShape, ${ childBounds }( node, 0 ), ${ resultArg } ) != 0u,
+			${ intersectsBoundsFn }( localShape, ${ childBounds }( node, 1 ), ${ resultArg } ) != 0u,
+			${ intersectsBoundsFn }( localShape, ${ childBounds }( node, 2 ), ${ resultArg } ) != 0u,
+			${ intersectsBoundsFn }( localShape, ${ childBounds }( node, 3 ), ${ resultArg } ) != 0u,
+		) )`;
 
 	}
-
-	// tests the bounds of every used child, one at a time unless "intersectsNodeFn" tests them together
-	const hitsSnippet = intersectsNodeFn ? wgslTagCode/* wgsl */`
-		let used = vec4u( node.children[ 0 ].y, node.children[ 1 ].y, node.children[ 2 ].y, node.children[ 3 ].y ) != vec4u( ${ EMPTY_CHILD }u );
-		let hits = ${ intersectsNodeFn }( localShape, node, ${ resultArg } ) & dot( vec4u( used ), vec4u( 1u, 2u, 4u, 8u ) );
-	` : wgslTagCode/* wgsl */`
-		var hits = 0u;
-		for ( var i = 0u; i < 4u; i ++ ) {
-
-			hits |= u32( node.children[ i ].y != ${ EMPTY_CHILD }u && ${ intersectsBoundsFn }( localShape, ${ childBounds }( node, i ), ${ resultArg } ) != 0u ) << i;
-
-		}
-	`;
 
 	// The TLAS and per-cluster BLAS are traversed with a single shared stack and loop. A thread
 	// inside a cluster's BLAS ( using its transformed localShape ) and a thread still in the TLAS
@@ -165,9 +149,13 @@ export function getShapecastFn( bvhData, options ) {
 
 			var didHit = false;
 
+			// The child being traversed, starting at the root node. The stack holds one entry per
+			// node with children still to traverse: the node index above the low byte, which holds
+			// the number of those children less one and then their indices, nearest first.
 			var isTLAS = true;
-			var pointer: i32 = 0;
-			var stack: array<vec2u, ${ BVH_STACK_DEPTH }>;
+			var current = vec2u( 0u );
+			var pointer: i32 = - 1;
+			var stack: array<u32, ${ BVH_STACK_DEPTH }>;
 
 			var blasDidHit: bool = false;
 			var objectIndex: u32 = 0;
@@ -179,6 +167,90 @@ export function getShapecastFn( bvhData, options ) {
 			var tlasReset: i32 = 0;
 
 			loop {
+
+				let isLeaf = current.y >= ${ LEAF_FLAG }u;
+				if ( ! isLeaf ) {
+
+					// test every child here, with the unused ones never intersected
+					let node = ${ nodes }[ current.x ];
+					let used = vec4u( node.children[ 0 ].y, node.children[ 1 ].y, node.children[ 2 ].y, node.children[ 3 ].y ) != vec4u( ${ EMPTY_CHILD }u );
+					let dist = ${ distSnippet };
+
+					// Sort the children by distance, with the index of each child in the low bits of
+					// its key. The children that are not intersected sort last.
+					const SKIP = 0xffffffffu;
+					let keys = select( vec4u( SKIP ), ( bitcast<vec4u>( dist ) & vec4u( 0xfffffffcu ) ) | vec4u( 0u, 1u, 2u, 3u ), used & ( dist >= vec4f( 0.0 ) ) );
+					let lo = min( keys.xz, keys.yw );
+					let hi = max( keys.xz, keys.yw );
+					let mid = vec2u( max( lo.x, lo.y ), min( hi.x, hi.y ) );
+					let sorted = vec4u( min( lo.x, lo.y ), min( mid.x, mid.y ), max( mid.x, mid.y ), max( hi.x, hi.y ) );
+
+					// traverse the nearest child next and leave the others on the stack
+					let count = dot( vec4u( sorted != vec4u( SKIP ) ), vec4u( 1u ) );
+					if ( count > 0u ) {
+
+						if ( count > 1u ) {
+
+							let others = sorted.yzw & vec3u( 3u );
+							pointer = pointer + 1;
+							stack[ pointer ] = ( current.x << 8u ) | ( others.z << 6u ) | ( others.y << 4u ) | ( others.x << 2u ) | ( count - 2u );
+
+						}
+
+						current = node.children[ sorted.x & 3u ];
+						continue;
+
+					}
+
+				} else if ( isTLAS ) {
+
+					// the leaf encodes the object index in the low 24 bits and the node index of
+					// the cluster subtree, which is the BLAS entry node. Each TLAS leaf references
+					// one cluster.
+					objectIndex = current.y & 0x00ffffffu;
+
+					let objectRecord = ${ objects }[ objectIndex ];
+					if ( objectRecord.visible != 0u ) {
+
+						// Transform shape into object local space. A hook that returns false leaves
+						// the shape and any per-object state untouched so the TLAS walk continues as is.
+						var enterObject = true;
+						localShape = shape;
+						${ transformShapeSnippet }
+
+						if ( enterObject ) {
+
+							tlasReset = pointer;
+							isTLAS = false;
+							blasDidHit = false;
+
+							// where the object's geometry starts, passed to the range function
+							indexOffset = objectRecord.indexOffset;
+							attributesOffset = objectRecord.attributesOffset;
+
+							current = vec2u( current.x, 0u );
+							continue;
+
+						}
+
+					}
+
+				} else {
+
+					let count = current.y & 0x0000ffffu;
+					let offset = current.x;
+					// Cast bool callbacks to u32 to preserve their existing hit / miss behavior.
+					let rangeResult = u32( ${ intersectRangeFn }( localShape, offset, count, indexOffset, attributesOffset, ${ resultArg } ) );
+					blasDidHit = rangeResult != ${ NOT_INTERSECTED }u || blasDidHit;
+					if ( rangeResult == ${ STOP_TRAVERSAL }u ) {
+
+						${ transformResultSnippet }
+						${ resetShapeSnippet }
+						return true;
+
+					}
+
+				}
 
 				// The cluster's BLAS has drained back to its TLAS leaf. Finalize the cluster that
 				// was just traversed and resume the TLAS.
@@ -207,88 +279,16 @@ export function getShapecastFn( bvhData, options ) {
 
 				}
 
-				// an entry is a child of a node, whose bounds the node has already tested
+				// take the next nearest child of the node on top of the stack
 				let entry = stack[ pointer ];
-				pointer = pointer - 1;
+				current = ${ nodes }[ entry >> 8u ].children[ ( entry >> 2u ) & 3u ];
+				if ( ( entry & 3u ) == 0u ) {
 
-				let isLeaf = entry.y >= ${ LEAF_FLAG }u;
-				if ( isLeaf ) {
-
-					if ( isTLAS ) {
-
-						// the leaf encodes the object index in the low 24 bits and the node index of
-						// the cluster subtree, which is pushed directly as the BLAS entry node. Each
-						// TLAS leaf references one cluster.
-						objectIndex = entry.y & 0x00ffffffu;
-
-						let objectRecord = ${ objects }[ objectIndex ];
-						if ( objectRecord.visible != 0u ) {
-
-							// Transform shape into object local space. A hook that returns false leaves
-							// the shape and any per-object state untouched so the TLAS walk continues as is.
-							var enterObject = true;
-							localShape = shape;
-							${ transformShapeSnippet }
-
-							if ( enterObject ) {
-
-								tlasReset = pointer;
-								isTLAS = false;
-								blasDidHit = false;
-
-								// where the object's geometry starts, passed to the range function
-								indexOffset = objectRecord.indexOffset;
-								attributesOffset = objectRecord.attributesOffset;
-
-								pointer = pointer + 1;
-								stack[ pointer ] = vec2u( entry.x, 0u );
-
-							}
-
-						}
-
-					} else {
-
-						let count = entry.y & 0x0000ffffu;
-						let offset = entry.x;
-						// Cast bool callbacks to u32 to preserve their existing hit / miss behavior.
-						let rangeResult = u32( ${ intersectRangeFn }( localShape, offset, count, indexOffset, attributesOffset, ${ resultArg } ) );
-						blasDidHit = rangeResult != ${ NOT_INTERSECTED }u || blasDidHit;
-						if ( rangeResult == ${ STOP_TRAVERSAL }u ) {
-
-							${ transformResultSnippet }
-							${ resetShapeSnippet }
-							return true;
-
-						}
-
-					}
+					pointer = pointer - 1;
 
 				} else {
 
-					// test every child here, pushing the farther ones first so the nearest is popped next
-					let node = ${ nodes }[ entry.x ];
-					${ hitsSnippet }
-
-					var pairOrder = false;
-					var leftOrder = false;
-					var rightOrder = false;
-					${ orderSnippet }
-
-					let l = select( 1u, 0u, leftOrder );
-					let r = select( 3u, 2u, rightOrder );
-					let order = select( vec4u( r, 5u - r, l, 1u - l ), vec4u( l, 1u - l, r, 5u - r ), pairOrder );
-					for ( var i = 3; i >= 0; i -- ) {
-
-						let child = order[ i ];
-						if ( ( ( hits >> child ) & 1u ) != 0u ) {
-
-							pointer = pointer + 1;
-							stack[ pointer ] = node.children[ child ];
-
-						}
-
-					}
+					stack[ pointer ] = ( entry & 0xffffff00u ) | ( ( entry >> 2u ) & 0x3cu ) | ( ( entry & 3u ) - 1u );
 
 				}
 
