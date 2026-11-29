@@ -1,9 +1,8 @@
 /** @import { BVHComputeData } from '../BVHComputeData.js' */
 import { wgslTagFn } from '../nodes/WGSLTagFnNode.js';
 import { rayStruct, bvhNodeStruct } from '../tsl/structs.js';
-import { intersectRayTriangle } from '../tsl/fns.js';
 import { NOT_INTERSECTED, STOP_TRAVERSAL } from '../../core/Constants.js';
-import { rayNodeDistance, toTraversalRay, traversalRayStruct } from './rayShapecastUtils.js';
+import { rayNodeDistance, rayTriangleDistance, toTraversalRay, traversalRayStruct } from './rayShapecastUtils.js';
 
 /**
  * Builds the `raycastAnyHit` shapecast function: returns whether the ray hits any triangle, ending
@@ -34,10 +33,6 @@ export function getRaycastAnyHitFn( bvhData ) {
 		intersectRangeFn: wgslTagFn/* wgsl */`
 			fn intersectRangeAnyHit( ray: ${ traversalRayStruct }, offset: u32, count: u32, indexOffset: u32, attributesOffset: u32 ) -> u32 {
 
-				var triRay: ${ rayStruct };
-				triRay.origin = ray.origin;
-				triRay.direction = ray.direction;
-
 				for ( var ti = offset; ti < offset + count; ti = ti + 1u ) {
 
 					let indices = ${ getTriangleIndices }( ti, indexOffset );
@@ -45,8 +40,8 @@ export function getRaycastAnyHitFn( bvhData ) {
 					let b = ${ getVertexPosition }( indices.y, attributesOffset );
 					let c = ${ getVertexPosition }( indices.z, attributesOffset );
 
-					let triResult = ${ intersectRayTriangle }( triRay, a, b, c, 0.0 );
-					if ( triResult.didHit && triResult.dist * ray.distScale < ray.maxDist ) {
+					let hit = ${ rayTriangleDistance }( ray.origin, ray.direction, a, b, c );
+					if ( hit.w != 0.0 && hit.x >= 0.0 && hit.x * ray.distScale < ray.maxDist ) {
 
 						return ${ STOP_TRAVERSAL }u;
 

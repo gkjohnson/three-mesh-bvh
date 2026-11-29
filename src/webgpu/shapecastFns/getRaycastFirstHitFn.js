@@ -1,8 +1,7 @@
 /** @import { BVHComputeData } from '../BVHComputeData.js' */
 import { wgslTagFn } from '../nodes/WGSLTagFnNode.js';
 import { rayStruct, rayIntersectionResultStruct, bvhNodeStruct } from '../tsl/structs.js';
-import { intersectRayTriangle } from '../tsl/fns.js';
-import { rayNodeDistance, toTraversalRay, traversalRayStruct } from './rayShapecastUtils.js';
+import { rayNodeDistance, rayTriangleDistance, toTraversalRay, traversalRayStruct } from './rayShapecastUtils.js';
 
 /**
  * Builds the `raycastFirstHit` shapecast function: traverses the BVH front to back and returns the
@@ -42,9 +41,13 @@ export function getRaycastFirstHitFn( bvhData ) {
 		intersectRangeFn: wgslTagFn/* wgsl */`
 			fn intersectRange( ray: ${ traversalRayStruct }, offset: u32, count: u32, indexOffset: u32, attributesOffset: u32, result: ptr<function, ${ rayIntersectionResultStruct }> ) -> bool {
 
-				var triRay: ${ rayStruct };
-				triRay.origin = ray.origin;
-				triRay.direction = ray.direction;
+				// the closest hit so far, so only the triangles that are nearer are recorded
+				var limit = ray.maxDist;
+				if ( result.didHit ) {
+
+					limit = min( limit, result.dist );
+
+				}
 
 				var didHit = false;
 				for ( var ti = offset; ti < offset + count; ti = ti + 1u ) {
@@ -54,15 +57,16 @@ export function getRaycastFirstHitFn( bvhData ) {
 					let b = ${ getVertexPosition }( indices.y, attributesOffset );
 					let c = ${ getVertexPosition }( indices.z, attributesOffset );
 
-					var triResult = ${ intersectRayTriangle }( triRay, a, b, c, 0.0 );
-					triResult.dist *= ray.distScale;
-					if ( triResult.didHit && triResult.dist < ray.maxDist && ( ! result.didHit || triResult.dist < result.dist ) ) {
+					// the normal is left to "transformResult", which runs once per object that is hit
+					let hit = ${ rayTriangleDistance }( ray.origin, ray.direction, a, b, c );
+					let dist = hit.x * ray.distScale;
+					if ( hit.w != 0.0 && hit.x >= 0.0 && dist < limit ) {
 
+						limit = dist;
 						result.didHit = true;
-						result.dist = triResult.dist;
-						result.normal = triResult.normal;
-						result.side = triResult.side;
-						result.barycoord = triResult.barycoord;
+						result.dist = dist;
+						result.side = sign( hit.w );
+						result.barycoord = vec3f( 1.0 - hit.y - hit.z, hit.y, hit.z );
 						result.indices = vec4u( indices, ti );
 
 						didHit = true;
@@ -90,8 +94,12 @@ export function getRaycastFirstHitFn( bvhData ) {
 		transformResultFn: wgslTagFn/* wgsl */`
 			fn transformResult( hit: ptr<function, ${ rayIntersectionResultStruct }>, objectIndex: u32 ) -> void {
 
-				let toLocal = ${ objects }[ objectIndex ].inverseMatrixWorld;
-				hit.normal = normalize( ( transpose( toLocal ) * vec4f( hit.normal, 0.0 ) ).xyz );
+				let object = ${ objects }[ objectIndex ];
+				let a = ${ getVertexPosition }( hit.indices.x, object.attributesOffset );
+				let b = ${ getVertexPosition }( hit.indices.y, object.attributesOffset );
+				let c = ${ getVertexPosition }( hit.indices.z, object.attributesOffset );
+				let normal = hit.side * cross( b - a, c - a );
+				hit.normal = normalize( ( transpose( object.inverseMatrixWorld ) * vec4f( normal, 0.0 ) ).xyz );
 				hit.objectIndex = objectIndex;
 
 			}
