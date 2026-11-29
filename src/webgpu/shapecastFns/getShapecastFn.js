@@ -1,7 +1,7 @@
 /** @import { StructTypeNode } from 'three/webgpu' */
 /** @import { BVHComputeData } from '../BVHComputeData.js' */
 import { wgslTagCode, wgslTagFn } from '../nodes/WGSLTagFnNode.js';
-import { bvhNodeBoundsStruct } from '../tsl/structs.js';
+import { bvhNodeStruct, bvhNodeBoundsStruct } from '../tsl/structs.js';
 import { BVH_STACK_DEPTH } from '../tsl/constants.js';
 import { NOT_INTERSECTED, STOP_TRAVERSAL } from '../../core/Constants.js';
 
@@ -19,7 +19,9 @@ import { NOT_INTERSECTED, STOP_TRAVERSAL } from '../../core/Constants.js';
  * @param {Function|null} [options.prefixFn] - function node that runs before the bvh traversal - useful for resetting or initializing necessary module variables.
  * @param {Function|null} [options.boundsOrderFn] - function node controlling child traversal order, called with the shape,
  * the axis that splits two sets of children and the bounds of each set. Returns whether to traverse the first set first.
- * @param {Function} options.intersectsBoundsFn - function node testing the shape against a BVH node's bounds.
+ * @param {Function} [options.intersectsBoundsFn] - function node testing the shape against a BVH node's bounds.
+ * @param {Function|null} [options.intersectsNodeFn] - function node testing the shape against the bounds of the four children of
+ * a `BVHNode` at once, returning a bit per intersected child. Replaces `intersectsBoundsFn` where the tests can be vectorized.
  * @param {Function} options.intersectRangeFn - function node testing a leaf triangle range, called with the shape,
  * the range's triangle offset and count, the "indexOffset" and "attributesOffset" of the geometry being traversed
  * to pass to `fns.getTriangleIndices` and `fns.getVertexPosition`, and the result.
@@ -35,6 +37,22 @@ import { NOT_INTERSECTED, STOP_TRAVERSAL } from '../../core/Constants.js';
 // the flags of a leaf child and of an unused child, as written by "packBVHBufferUtils"
 const LEAF_FLAG = 0x80000000;
 const EMPTY_CHILD = LEAF_FLAG;
+
+const childBounds = wgslTagFn/* wgsl */`
+	fn bvh_childBounds( node: ${ bvhNodeStruct }, i: u32 ) -> ${ bvhNodeBoundsStruct } {
+
+		var result: ${ bvhNodeBoundsStruct };
+		for ( var c = 0; c < 3; c ++ ) {
+
+			result.min[ c ] = node.boundsMin[ c ][ i ];
+			result.max[ c ] = node.boundsMax[ c ][ i ];
+
+		}
+
+		return result;
+
+	}
+`;
 
 const unionBounds = wgslTagFn/* wgsl */`
 	fn bvh_unionBounds( a: ${ bvhNodeBoundsStruct }, b: ${ bvhNodeBoundsStruct } ) -> ${ bvhNodeBoundsStruct } {
@@ -66,7 +84,8 @@ export function getShapecastFn( bvhData, options ) {
 
 		prefixFn = null,
 		boundsOrderFn = null,
-		intersectsBoundsFn,
+		intersectsBoundsFn = null,
+		intersectsNodeFn = null,
 		intersectRangeFn,
 		transformShapeFn = null,
 		transformResultFn = null,
@@ -113,19 +132,26 @@ export function getShapecastFn( bvhData, options ) {
 	if ( boundsOrderFn ) {
 
 		orderSnippet = wgslTagCode/* wgsl */`
-			let axes = ( *node ).children[ 0 ].y >> 24u;
-			pairOrder = ${ boundsOrderFn }( localShape, axes & 3u, ${ unionBounds }( b0, b1 ), ${ unionBounds }( b2, b3 ) );
-			leftOrder = ${ boundsOrderFn }( localShape, ( axes >> 2u ) & 3u, b0, b1 );
-			rightOrder = ${ boundsOrderFn }( localShape, ( axes >> 4u ) & 3u, b2, b3 );
+			let axes = node.children[ 0 ].y >> 24u;
+			pairOrder = ${ boundsOrderFn }( localShape, axes & 3u, ${ unionBounds }( ${ childBounds }( node, 0 ), ${ childBounds }( node, 1 ) ), ${ unionBounds }( ${ childBounds }( node, 2 ), ${ childBounds }( node, 3 ) ) );
+			leftOrder = ${ boundsOrderFn }( localShape, ( axes >> 2u ) & 3u, ${ childBounds }( node, 0 ), ${ childBounds }( node, 1 ) );
+			rightOrder = ${ boundsOrderFn }( localShape, ( axes >> 4u ) & 3u, ${ childBounds }( node, 2 ), ${ childBounds }( node, 3 ) );
 		`;
 
 	}
 
-	// tests the bounds of every used child
-	const [ hit0, hit1, hit2, hit3 ] = [ 0, 1, 2, 3 ].map( i => wgslTagCode/* wgsl */`
-		let b${ i } = ( *node ).bounds[ ${ i } ];
-		hits |= u32( ( *node ).children[ ${ i } ].y != ${ EMPTY_CHILD }u && ${ intersectsBoundsFn }( localShape, b${ i }, ${ resultArg } ) != 0u ) << ${ i }u;
-	` );
+	// tests the bounds of every used child, one at a time unless "intersectsNodeFn" tests them together
+	const hitsSnippet = intersectsNodeFn ? wgslTagCode/* wgsl */`
+		let used = vec4u( node.children[ 0 ].y, node.children[ 1 ].y, node.children[ 2 ].y, node.children[ 3 ].y ) != vec4u( ${ EMPTY_CHILD }u );
+		let hits = ${ intersectsNodeFn }( localShape, node, ${ resultArg } ) & dot( vec4u( used ), vec4u( 1u, 2u, 4u, 8u ) );
+	` : wgslTagCode/* wgsl */`
+		var hits = 0u;
+		for ( var i = 0u; i < 4u; i ++ ) {
+
+			hits |= u32( node.children[ i ].y != ${ EMPTY_CHILD }u && ${ intersectsBoundsFn }( localShape, ${ childBounds }( node, i ), ${ resultArg } ) != 0u ) << i;
+
+		}
+	`;
 
 	// The TLAS and per-cluster BLAS are traversed with a single shared stack and loop. A thread
 	// inside a cluster's BLAS ( using its transformed localShape ) and a thread still in the TLAS
@@ -241,12 +267,8 @@ export function getShapecastFn( bvhData, options ) {
 				} else {
 
 					// test every child here, pushing the farther ones first so the nearest is popped next
-					let node = &${ nodes }[ entry.x ];
-					var hits = 0u;
-					${ hit0 }
-					${ hit1 }
-					${ hit2 }
-					${ hit3 }
+					let node = ${ nodes }[ entry.x ];
+					${ hitsSnippet }
 
 					var pairOrder = false;
 					var leftOrder = false;
@@ -262,7 +284,7 @@ export function getShapecastFn( bvhData, options ) {
 						if ( ( ( hits >> child ) & 1u ) != 0u ) {
 
 							pointer = pointer + 1;
-							stack[ pointer ] = ( *node ).children[ child ];
+							stack[ pointer ] = node.children[ child ];
 
 						}
 

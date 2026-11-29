@@ -1,9 +1,9 @@
 /** @import { BVHComputeData } from '../BVHComputeData.js' */
 import { float } from 'three/tsl';
 import { wgslTagFn } from '../nodes/WGSLTagFnNode.js';
-import { rayStruct, rayIntersectionResultStruct, bvhNodeBoundsStruct } from '../tsl/structs.js';
+import { rayStruct, rayIntersectionResultStruct, bvhNodeStruct, bvhNodeBoundsStruct } from '../tsl/structs.js';
 import { intersectRayTriangle } from '../tsl/fns.js';
-import { rayBoundsDistance } from './rayShapecastUtils.js';
+import { rayNodeDistance } from './rayShapecastUtils.js';
 
 /**
  * Builds the `raycastFirstHit` shapecast function: traverses the BVH front to back and returns the
@@ -33,30 +33,26 @@ export function getRaycastFirstHitFn( bvhData ) {
 
 			}
 		`,
-		intersectsBoundsFn: wgslTagFn/* wgsl */`
-			fn rayIntersectsBounds( ray: ${ rayStruct }, bounds: ${ bvhNodeBoundsStruct }, result: ptr<function, ${ rayIntersectionResultStruct }> ) -> u32 {
+		intersectsNodeFn: wgslTagFn/* wgsl */`
+			fn rayIntersectsNode( ray: ${ rayStruct }, node: ${ bvhNodeStruct }, result: ptr<function, ${ rayIntersectionResultStruct }> ) -> u32 {
 
-				let dist = ${ rayBoundsDistance }( ray, bounds ) * ${ scratchRayScalar };
-				if ( dist < 0.0 ) {
+				let dist = ${ rayNodeDistance }( ray, node ) * ${ scratchRayScalar };
+				var hit = dist >= vec4f( 0.0 );
+				if ( ray.maxDist > 0.0 ) {
 
-					return 0u;
-
-				} else if ( ray.maxDist > 0.0 && dist >= ray.maxDist ) {
-
-					return 0u;
-
-				} else if ( result.didHit && dist >= result.dist ) {
-
-					return 0u;
-
-				} else {
-
-					return 1u;
+					hit = hit & ( dist < vec4f( ray.maxDist ) );
 
 				}
 
-			}
+				if ( result.didHit ) {
 
+					hit = hit & ( dist < vec4f( result.dist ) );
+
+				}
+
+				return dot( vec4u( hit ), vec4u( 1u, 2u, 4u, 8u ) );
+
+			}
 		`,
 		intersectRangeFn: wgslTagFn/* wgsl */`
 			fn intersectRange( ray: ${ rayStruct }, offset: u32, count: u32, indexOffset: u32, attributesOffset: u32, result: ptr<function, ${ rayIntersectionResultStruct }> ) -> bool {

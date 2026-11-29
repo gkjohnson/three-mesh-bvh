@@ -1,10 +1,10 @@
 /** @import { BVHComputeData } from '../BVHComputeData.js' */
 import { float } from 'three/tsl';
 import { wgslTagFn } from '../nodes/WGSLTagFnNode.js';
-import { rayStruct, bvhNodeBoundsStruct } from '../tsl/structs.js';
+import { rayStruct, bvhNodeStruct } from '../tsl/structs.js';
 import { intersectRayTriangle } from '../tsl/fns.js';
 import { NOT_INTERSECTED, STOP_TRAVERSAL } from '../../core/Constants.js';
-import { rayBoundsDistance } from './rayShapecastUtils.js';
+import { rayNodeDistance } from './rayShapecastUtils.js';
 
 /**
  * Builds the `raycastAnyHit` shapecast function: returns whether the ray hits any triangle, ending
@@ -26,11 +26,12 @@ export function getRaycastAnyHitFn( bvhData ) {
 		name: 'bvh_RaycastAnyHit',
 		shapeStruct: rayStruct,
 
-		intersectsBoundsFn: wgslTagFn/* wgsl */`
-			fn rayIntersectsBoundsAnyHit( ray: ${ rayStruct }, bounds: ${ bvhNodeBoundsStruct } ) -> u32 {
+		intersectsNodeFn: wgslTagFn/* wgsl */`
+			fn rayIntersectsNodeAnyHit( ray: ${ rayStruct }, node: ${ bvhNodeStruct } ) -> u32 {
 
-				let dist = ${ rayBoundsDistance }( ray, bounds ) * ${ scratchRayScalar };
-				return u32( dist >= 0.0 && ( ray.maxDist <= 0.0 || dist < ray.maxDist ) );
+				let dist = ${ rayNodeDistance }( ray, node ) * ${ scratchRayScalar };
+				let hit = ( dist >= vec4f( 0.0 ) ) & ( vec4<bool>( ray.maxDist <= 0.0 ) | ( dist < vec4f( ray.maxDist ) ) );
+				return dot( vec4u( hit ), vec4u( 1u, 2u, 4u, 8u ) );
 
 			}
 		`,
