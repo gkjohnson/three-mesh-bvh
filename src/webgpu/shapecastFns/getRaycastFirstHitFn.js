@@ -15,7 +15,7 @@ export function getRaycastFirstHitFn( bvhData ) {
 
 	// these are proxy nodes, so they can be referenced before the storage buffers exist
 	const { objects } = bvhData.storage;
-	const { getTriangleIndices, getVertexPosition } = bvhData.fns;
+	const { getTriangle, getTriangleIndices } = bvhData.fns;
 
 	const traversal = bvhData.getShapecastFn( {
 		name: 'bvh_RaycastFirstHitTraversal',
@@ -52,13 +52,9 @@ export function getRaycastFirstHitFn( bvhData ) {
 				var didHit = false;
 				for ( var ti = offset; ti < offset + count; ti = ti + 1u ) {
 
-					let indices = ${ getTriangleIndices }( ti, indexOffset );
-					let a = ${ getVertexPosition }( indices.x, attributesOffset );
-					let b = ${ getVertexPosition }( indices.y, attributesOffset );
-					let c = ${ getVertexPosition }( indices.z, attributesOffset );
-
 					// the normal is left to "transformResult", which runs once per object that is hit
-					let hit = ${ rayTriangleDistance }( ray.origin, ray.direction, a, b, c );
+					let tri = ${ getTriangle }( ti, indexOffset, attributesOffset );
+					let hit = ${ rayTriangleDistance }( ray.origin, ray.direction, tri[ 0 ], tri[ 1 ], tri[ 2 ] );
 					let dist = hit.x * ray.distScale;
 					if ( hit.w != 0.0 && hit.x >= 0.0 && dist < limit ) {
 
@@ -67,7 +63,7 @@ export function getRaycastFirstHitFn( bvhData ) {
 						result.dist = dist;
 						result.side = sign( hit.w );
 						result.barycoord = vec3f( 1.0 - hit.y - hit.z, hit.y, hit.z );
-						result.indices = vec4u( indices, ti );
+						result.indices = vec4u( ${ getTriangleIndices }( ti, indexOffset ), ti );
 
 						didHit = true;
 
@@ -95,10 +91,8 @@ export function getRaycastFirstHitFn( bvhData ) {
 			fn transformResult( hit: ptr<function, ${ rayIntersectionResultStruct }>, objectIndex: u32 ) -> void {
 
 				let object = ${ objects }[ objectIndex ];
-				let a = ${ getVertexPosition }( hit.indices.x, object.attributesOffset );
-				let b = ${ getVertexPosition }( hit.indices.y, object.attributesOffset );
-				let c = ${ getVertexPosition }( hit.indices.z, object.attributesOffset );
-				let normal = hit.side * cross( b - a, c - a );
+				let tri = ${ getTriangle }( hit.indices.w, object.indexOffset, object.attributesOffset );
+				let normal = hit.side * cross( tri[ 0 ], tri[ 1 ] );
 				hit.normal = normalize( ( transpose( object.inverseMatrixWorld ) * vec4f( normal, 0.0 ) ).xyz );
 				hit.objectIndex = objectIndex;
 

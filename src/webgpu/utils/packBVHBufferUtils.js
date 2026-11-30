@@ -489,6 +489,51 @@ export function appendIndexData( bvh, range, valueOffset, writeOffset, target ) 
 }
 
 /**
+ * Expands the index data of a geometry in place into a record per triangle that holds its positions
+ * beside its vertex indices, as three vec4: the edge from the first vertex to the second, the edge to
+ * the third and the first vertex, each followed by the index of the first, second and third vertex.
+ * The index data is "triangleCount * 3" words at "offset" of "target" and the records take four times that.
+ *
+ * @private
+ * @param {number} triangleCount
+ * @param {number} offset - Where the index data starts in "target", in 32-bit words.
+ * @param {Float32Array} attributes - The packed vertex attributes the indices refer to.
+ * @param {AttributeLayout} layout
+ * @param {Uint32Array} target
+ */
+export function inlineTriangleData( triangleCount, offset, attributes, layout, target ) {
+
+	const position = layout.members.find( member => member.name === 'position' ).offset;
+	const { stride } = layout;
+	const floats = new Float32Array( target.buffer, target.byteOffset, target.length );
+
+	// back to front, so a record never overwrites the indices of a triangle still to expand
+	for ( let i = triangleCount - 1; i >= 0; i -- ) {
+
+		const i0 = target[ offset + i * 3 ];
+		const i1 = target[ offset + i * 3 + 1 ];
+		const i2 = target[ offset + i * 3 + 2 ];
+		const a = i0 * stride + position;
+		const b = i1 * stride + position;
+		const c = i2 * stride + position;
+		const record = offset + i * 12;
+		for ( let j = 0; j < 3; j ++ ) {
+
+			floats[ record + j ] = attributes[ b + j ] - attributes[ a + j ];
+			floats[ record + 4 + j ] = attributes[ c + j ] - attributes[ a + j ];
+			floats[ record + 8 + j ] = attributes[ a + j ];
+
+		}
+
+		target[ record + 3 ] = i0;
+		target[ record + 7 ] = i1;
+		target[ record + 11 ] = i2;
+
+	}
+
+}
+
+/**
  * An attribute in the packed per-vertex layout.
  *
  * @typedef {Object} AttributeLayoutMember

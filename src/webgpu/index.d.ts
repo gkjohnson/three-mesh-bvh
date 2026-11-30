@@ -30,6 +30,7 @@ export interface AttributeLayout {
 export class BVHComputeData {
 
 	autogenerateBvh: boolean;
+	inlineTriangles: boolean;
 	attributes: Record<string, string>;
 	attributeLayout: AttributeLayout | null;
 	objects: Object3D[];
@@ -38,6 +39,7 @@ export class BVHComputeData {
 		nodes: unknown;
 		objects: unknown;
 		geometry: unknown;
+		triangles?: unknown;
 	};
 
 	structs: {
@@ -50,6 +52,7 @@ export class BVHComputeData {
 		raycastAnyHit: unknown;
 		sampleTrianglePoint: unknown;
 		getTriangleIndices: unknown;
+		getTriangle: unknown;
 		getVertex: unknown;
 		getVertexPosition: unknown;
 		closestPointToPoint: unknown;
@@ -58,6 +61,7 @@ export class BVHComputeData {
 	constructor( objects: ComputeDataObject | ComputeDataObject[], options?: {
 		attributes?: Record<string, string>;
 		autogenerateBvh?: boolean;
+		inlineTriangles?: boolean;
 	} );
 
 	update(): Promise<void>;

@@ -70,7 +70,7 @@ export const intersectRayTriangle = wgslTagFn/* wgsl */ `
 		var result: ${ rayIntersectionResultStruct };
 		result.didHit = false;
 
-		let hit = ${ rayTriangleDistance }( ray.origin, ray.direction, a, b, c );
+		let hit = ${ rayTriangleDistance }( ray.origin, ray.direction, b - a, c - a, a );
 		if ( hit.w == 0.0 || hit.x < threshold ) {
 
 			return result;
