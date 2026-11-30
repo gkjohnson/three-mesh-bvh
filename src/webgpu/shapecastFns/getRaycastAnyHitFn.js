@@ -16,7 +16,7 @@ export function getRaycastAnyHitFn( bvhData ) {
 
 	// these are proxy nodes, so they can be referenced before the storage buffers exist
 	const { objects } = bvhData.storage;
-	const { getTriangleIndices, getVertexPosition } = bvhData.fns;
+	const { getTriangle } = bvhData.fns;
 
 	const traversal = bvhData.getShapecastFn( {
 		name: 'bvh_RaycastAnyHitTraversal',
@@ -35,12 +35,8 @@ export function getRaycastAnyHitFn( bvhData ) {
 
 				for ( var ti = offset; ti < offset + count; ti = ti + 1u ) {
 
-					let indices = ${ getTriangleIndices }( ti, indexOffset );
-					let a = ${ getVertexPosition }( indices.x, attributesOffset );
-					let b = ${ getVertexPosition }( indices.y, attributesOffset );
-					let c = ${ getVertexPosition }( indices.z, attributesOffset );
-
-					let hit = ${ rayTriangleDistance }( ray.origin, ray.direction, a, b, c );
+					let tri = ${ getTriangle }( ti, indexOffset, attributesOffset );
+					let hit = ${ rayTriangleDistance }( ray.origin, ray.direction, tri[ 0 ], tri[ 1 ], tri[ 2 ] );
 					if ( hit.w != 0.0 && hit.x >= 0.0 && hit.x * ray.distScale < ray.maxDist ) {
 
 						return ${ STOP_TRAVERSAL }u;

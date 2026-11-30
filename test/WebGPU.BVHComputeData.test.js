@@ -359,6 +359,49 @@ describe.skipIf( ! IS_REVISION_185 )( 'BVHComputeData', () => {
 
 	} );
 
+	it( 'packs a record of the positions and indices of every triangle with "inlineTriangles".', async () => {
+
+		const indexed = new BoxGeometry();
+		const nonIndexed = new BoxGeometry( 2, 2, 2 ).toNonIndexed();
+		const options = { attributes: { position: 'vec3f' } };
+		const reference = new BVHComputeData( [ new Mesh( indexed.clone() ), new Mesh( nonIndexed.clone() ) ], options );
+		const data = new BVHComputeData( [ new Mesh( indexed ), new Mesh( nonIndexed ) ], { ...options, inlineTriangles: true } );
+		await reference.update();
+		await data.update();
+
+		// the index data leaves the geometry buffer for three vec4 per triangle
+		const indexCount = indexed.index.count + nonIndexed.attributes.position.count;
+		const referenceGeometry = reference.storage.geometry.value.array;
+		const geometry = new Float32Array( data.storage.geometry.value.array.buffer );
+		const triangles = data.storage.triangles.value.array;
+		const floats = new Float32Array( triangles.buffer );
+		expect( geometry.length ).toBe( referenceGeometry.length - indexCount );
+		expect( triangles.length ).toBe( indexCount * 4 );
+		expect( reference.storage.triangles.value ).toBe( undefined );
+
+		// every record holds the indices of the triangle it replaces and the edges and vertex they refer to
+		const referenceInfo = reference.getAllObjectInfo();
+		data.getAllObjectInfo().forEach( ( { indexOffset, attributesOffset, primitiveCount }, o ) => {
+
+			expect( primitiveCount ).toBe( referenceInfo[ o ].primitiveCount );
+			for ( let i = 0; i < primitiveCount; i ++ ) {
+
+				const record = ( indexOffset + i * 3 ) * 4;
+				const indices = [ triangles[ record + 3 ], triangles[ record + 7 ], triangles[ record + 11 ] ];
+				const referenceIndex = referenceInfo[ o ].indexOffset + i * 3;
+				expect( indices ).toEqual( [ ...referenceGeometry.slice( referenceIndex, referenceIndex + 3 ) ] );
+
+				const [ a, b, c ] = indices.map( index => geometry.slice( attributesOffset + index * 3, attributesOffset + index * 3 + 3 ) );
+				expect( [ ...floats.slice( record, record + 3 ) ] ).toEqual( [ ...b ].map( ( v, k ) => Math.fround( v - a[ k ] ) ) );
+				expect( [ ...floats.slice( record + 4, record + 7 ) ] ).toEqual( [ ...c ].map( ( v, k ) => Math.fround( v - a[ k ] ) ) );
+				expect( [ ...floats.slice( record + 8, record + 11 ) ] ).toEqual( [ ...a ] );
+
+			}
+
+		} );
+
+	} );
+
 	it( 'packs every triangle into one leaf of the four wide nodes, within the quantized bounds of its ancestors.', async () => {
 
 		const geometry = new TorusKnotGeometry( 1, 0.4, 64, 16 );

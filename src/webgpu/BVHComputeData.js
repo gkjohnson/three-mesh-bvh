@@ -11,12 +11,12 @@ import {
 	bvhNodeStruct,
 	objectRecordStruct,
 } from './tsl/structs.js';
-import { appendBVHData, appendBVHSubtree, appendIndexData, appendGeometryData, getAttributeLayout, getPackedSubtreeInfo, getRootPrimitiveRange, GPU_BYTES_PER_NODE } from './utils/packBVHBufferUtils.js';
+import { appendBVHData, appendBVHSubtree, appendIndexData, appendGeometryData, inlineTriangleData, getAttributeLayout, getPackedSubtreeInfo, getRootPrimitiveRange, GPU_BYTES_PER_NODE } from './utils/packBVHBufferUtils.js';
 import { getShapecastFn } from './shapecastFns/getShapecastFn.js';
 import { getRaycastAnyHitFn } from './shapecastFns/getRaycastAnyHitFn.js';
 import { getRaycastFirstHitFn } from './shapecastFns/getRaycastFirstHitFn.js';
 import { getSampleTrianglePointFn } from './shapecastFns/getSampleTrianglePointFn.js';
-import { getTriangleIndicesFn, getVertexFn, getVertexPositionFn } from './shapecastFns/getVertexFn.js';
+import { getTriangleFn, getTriangleIndicesFn, getVertexFn, getVertexPositionFn } from './shapecastFns/getVertexFn.js';
 import { getClosestPointToPointFn } from './shapecastFns/getClosestPointToPointFn.js';
 import { SAH } from '../core/Constants.js';
 import { ClusteredBVH } from './ClusteredBVH.js';
@@ -99,7 +99,8 @@ function toObject3D( item ) {
  *   Always 0 for an indirect BVH, which has a single root.
  * @property {number} objectIndex - Index of the object's record in `storage.objects`. Hits report it as `objectIndex`.
  * @property {number} indexOffset - Where the index data of the object's geometry starts in `storage.geometry`,
- *   in 32-bit words. Shared by the objects of a geometry's groups.
+ *   in 32-bit words, or with `inlineTriangles` in `storage.triangles`, in `vec4u`. Shared by the objects of a
+ *   geometry's groups.
  * @property {number} attributesOffset - Where the vertex attributes of the object's geometry start in
  *   `storage.geometry`, in 32-bit words.
  * @property {number} primitiveOffset - The object's first primitive, counted from the start of its geometry's
@@ -118,6 +119,8 @@ function toObject3D( item ) {
  * - `raycastAnyHit( ray ) -> bool`: occlusion query that returns as soon as any triangle is hit.
  * - `closestPointToPoint`: finds the closest point on the scene's triangles to a point.
  * - `getTriangleIndices( triIndex, indexOffset ) -> vec3u`: reads the vertex indices of a triangle.
+ * - `getTriangle( triIndex, indexOffset, attributesOffset ) -> mat3x3f`: reads the positions of a triangle for a
+ *   ray test: the edge from its first vertex to its second, the edge to its third and its first vertex.
  * - `getVertex( index, attributesOffset ) -> bvh_GeometryStruct`: reads the attributes of a vertex. The index and
  *   attribute data share one internal buffer whose packing may change, so read them through these.
  * - `getVertexPosition( index, attributesOffset ) -> vec3f`: reads only the position of a vertex, for custom traversal.
@@ -155,12 +158,18 @@ export class BVHComputeData {
 	 * When true, a {@link MeshBVH} is automatically built for any object that does not
 	 * already have `geometry.boundsTree` set, using the `SAH` split strategy
 	 * and 4 triangles per leaf for faster GPU traversal.
+	 * @param {boolean} [options.inlineTriangles=false]
+	 * When true, every triangle is stored with its vertex positions next to its vertex indices, in the
+	 * order of the BVH, so a ray query reads the triangles of a leaf from one place rather than through
+	 * the index and the vertex attributes. Ray queries are faster for 36 more bytes per triangle and
+	 * one more storage buffer, `storage.triangles`, which replaces the index data of `storage.geometry`.
 	 */
 	constructor( objects, options = {} ) {
 
 		const {
 			attributes = { position: 'vec4f' },
 			autogenerateBvh = true,
+			inlineTriangles = false,
 		} = options;
 
 		// convert the arguments to a list of objects
@@ -175,6 +184,7 @@ export class BVHComputeData {
 		this._bvhCache = new Map();
 
 		this.autogenerateBvh = autogenerateBvh;
+		this.inlineTriangles = inlineTriangles;
 		this.attributes = attributes;
 		this.objects = objects;
 		this.bvh = null;
@@ -189,6 +199,7 @@ export class BVHComputeData {
 		this.fns = new NodeProxyObject( {
 			sampleTrianglePoint: null,
 			getTriangleIndices: null,
+			getTriangle: null,
 			getVertex: null,
 			getVertexPosition: null,
 		}, proxyFn );
@@ -199,8 +210,9 @@ export class BVHComputeData {
 		// counts "update" calls, so only the latest one writes the buffers
 		this._updateId = 0;
 
-		// this needs no layout from "update"
+		// these need no layout from "update"
 		this.fns.getTriangleIndices = getTriangleIndicesFn( this );
+		this.fns.getTriangle = getTriangleFn( this );
 
 		// these read through "fns.getTriangleIndices" and "fns.getVertexPosition", so "fns" must exist first
 		this.fns.raycastFirstHit = getRaycastFirstHitFn( this );
@@ -464,25 +476,41 @@ export class BVHComputeData {
 		// Write the geometry buffer & bvh data. Every geometry gets one block, its index data followed by
 		// its attributes, so the index and attributes take one storage binding and a geometry can be
 		// rewritten or moved on its own. The indices are relative to the block's attributes and the leaf
-		// triangle offsets to its index data.
+		// triangle offsets to its index data. With "inlineTriangles" the index data moves to the triangle
+		// buffer, as a record of three vec4 per triangle that also holds its positions, and "indexOffset"
+		// counts the vec4 before the records of the geometry.
+		const { inlineTriangles } = this;
 		const attributesWordLength = attributesBufferLength * attributeLayout.stride;
-		const geometryBuffer = new Uint32Array( Math.max( indexBufferLength + attributesWordLength, 2 ) );
+		const geometryBuffer = new Uint32Array( Math.max( ( inlineTriangles ? 0 : indexBufferLength ) + attributesWordLength, 2 ) );
+		const trianglesBuffer = inlineTriangles ? new Uint32Array( Math.max( indexBufferLength * 4, 8 ) ) : null;
 		const bvhNodesBuffer = new ArrayBuffer( bvhNodesBufferLength );
 
 		// pack each unique geometry ( index + attributes ) once
 		let geometryWriteOffset = 0;
+		let trianglesWriteOffset = 0;
 		bvhInfo.forEach( info => {
 
 			const { bvh, range } = info;
 			const attributesLength = range.vertexCount * attributeLayout.stride;
-			info.indexOffset = geometryWriteOffset;
-			info.attributesOffset = geometryWriteOffset + range.count;
+			info.indexOffset = inlineTriangles ? trianglesWriteOffset : geometryWriteOffset;
+			info.attributesOffset = geometryWriteOffset + ( inlineTriangles ? 0 : range.count );
 
 			const attributesBuffer = new Float32Array( geometryBuffer.buffer, info.attributesOffset * 4, attributesLength );
-			appendIndexData( bvh, range, 0, info.indexOffset, geometryBuffer );
 			appendGeometryData( bvh, range, 0, attributesBuffer, attributeLayout, this );
+			if ( inlineTriangles ) {
 
-			geometryWriteOffset += range.count + attributesLength;
+				appendIndexData( bvh, range, 0, info.indexOffset * 4, trianglesBuffer );
+				inlineTriangleData( range.count / 3, info.indexOffset * 4, attributesBuffer, attributeLayout, trianglesBuffer );
+				trianglesWriteOffset += range.count;
+
+			} else {
+
+				appendIndexData( bvh, range, 0, info.indexOffset, geometryBuffer );
+				geometryWriteOffset += range.count;
+
+			}
+
+			geometryWriteOffset += attributesLength;
 
 		} );
 
@@ -523,6 +551,12 @@ export class BVHComputeData {
 		this.storage.objects = objectsStorage;
 		this.storage.nodes = bvhNodesStorage;
 		this.storage.geometry = geometryStorage;
+		if ( inlineTriangles ) {
+
+			this.storage.triangles = storage( new StorageBufferAttribute( trianglesBuffer, 4 ), 'uvec4' ).toReadOnly().setName( 'bvh_triangles' );
+
+		}
+
 		this.structs.attributes = attributeStruct;
 
 		// record what was packed for every object record, for "writeObjectRecord" and "getObjectInfo"

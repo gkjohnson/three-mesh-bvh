@@ -80,6 +80,8 @@ in WebGPU compute shaders via the Three.js TSL node system. After construction, 
 - `raycastAnyHit( ray ) -> bool`: occlusion query that returns as soon as any triangle is hit.
 - `closestPointToPoint`: finds the closest point on the scene's triangles to a point.
 - `getTriangleIndices( triIndex, indexOffset ) -> vec3u`: reads the vertex indices of a triangle.
+- `getTriangle( triIndex, indexOffset, attributesOffset ) -> mat3x3f`: reads the positions of a triangle for a
+  ray test: the edge from its first vertex to its second, the edge to its third and its first vertex.
 - `getVertex( index, attributesOffset ) -> bvh_GeometryStruct`: reads the attributes of a vertex. The index and
   attribute data share one internal buffer whose packing may change, so read them through these.
 - `getVertexPosition( index, attributesOffset ) -> vec3f`: reads only the position of a vertex, for custom traversal.
@@ -124,6 +126,15 @@ constructor(
 		// using the `SAH` split strategy and 4 triangles per leaf for faster
 		// GPU traversal.
 		autogenerateBvh = true: boolean,
+
+		// When true, every triangle is stored with its vertex positions next
+		// to its vertex indices, in the order of the BVH, so a ray query
+		// reads the triangles of a leaf from one place rather than through
+		// the index and the vertex attributes. Ray queries are faster for 36
+		// more bytes per triangle and one more storage buffer,
+		// `storage.triangles`, which replaces the index data of
+		// `storage.geometry`.
+		inlineTriangles = false: boolean,
 	}
 )
 ```
@@ -424,7 +435,8 @@ indexOffset: number
 ```
 
 Where the index data of the object's geometry starts in `storage.geometry`,
-  in 32-bit words. Shared by the objects of a geometry's groups.
+  in 32-bit words, or with `inlineTriangles` in `storage.triangles`, in `vec4u`. Shared by the objects of a
+  geometry's groups.
 
 ### .attributesOffset
 

@@ -15,6 +15,25 @@ import { wgslTagFn } from '../nodes/WGSLTagFnNode.js';
 export function getTriangleIndicesFn( bvhData ) {
 
 	const { storage } = bvhData;
+	if ( bvhData.inlineTriangles ) {
+
+		// an index is the last word of each vec4 of the triangle's record
+		return wgslTagFn/* wgsl */`
+			// fn
+			fn bvh_getTriangleIndices( triIndex: u32, indexOffset: u32 ) -> vec3u {
+
+				let base = indexOffset + triIndex * 3u;
+				return vec3u(
+					${ storage.triangles }[ base ].w,
+					${ storage.triangles }[ base + 1u ].w,
+					${ storage.triangles }[ base + 2u ].w,
+				);
+
+			}
+		`;
+
+	}
+
 	return wgslTagFn/* wgsl */`
 		// fn
 		fn bvh_getTriangleIndices( triIndex: u32, indexOffset: u32 ) -> vec3u {
@@ -24,6 +43,54 @@ export function getTriangleIndicesFn( bvhData ) {
 				${ storage.geometry }[ base ],
 				${ storage.geometry }[ base + 1u ],
 				${ storage.geometry }[ base + 2u ],
+			);
+
+		}
+	`;
+
+}
+
+/**
+ * Builds the `getTriangle` function: reads the positions of a triangle for a ray test as the edge
+ * from its first vertex to its second, the edge to its third and its first vertex. With
+ * "inlineTriangles" they are read from the record of the triangle in "storage.triangles" and otherwise
+ * through its indices.
+ *
+ * @private
+ * @param {BVHComputeData} bvhData
+ * @returns {Function} TSL function node.
+ */
+export function getTriangleFn( bvhData ) {
+
+	const { storage, fns } = bvhData;
+	if ( ! bvhData.inlineTriangles ) {
+
+		return wgslTagFn/* wgsl */`
+			// fn
+			fn bvh_getTriangle( triIndex: u32, indexOffset: u32, attributesOffset: u32 ) -> mat3x3f {
+
+				let indices = ${ fns.getTriangleIndices }( triIndex, indexOffset );
+				let a = ${ fns.getVertexPosition }( indices.x, attributesOffset );
+				return mat3x3f(
+					${ fns.getVertexPosition }( indices.y, attributesOffset ) - a,
+					${ fns.getVertexPosition }( indices.z, attributesOffset ) - a,
+					a,
+				);
+
+			}
+		`;
+
+	}
+
+	return wgslTagFn/* wgsl */`
+		// fn
+		fn bvh_getTriangle( triIndex: u32, indexOffset: u32, attributesOffset: u32 ) -> mat3x3f {
+
+			let base = indexOffset + triIndex * 3u;
+			return mat3x3f(
+				bitcast<vec3f>( ${ storage.triangles }[ base ].xyz ),
+				bitcast<vec3f>( ${ storage.triangles }[ base + 1u ].xyz ),
+				bitcast<vec3f>( ${ storage.triangles }[ base + 2u ].xyz ),
 			);
 
 		}
