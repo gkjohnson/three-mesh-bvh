@@ -16,16 +16,14 @@ export const traversalRayStruct = new StructTypeNode( {
 export const toTraversalRay = wgslTagFn/* wgsl */`
 	fn bvh_toTraversalRay( origin: vec3f, direction: vec3f, maxDist: f32, distScale: f32 ) -> ${ traversalRayStruct } {
 
-		// A component this much smaller than the largest moves the ray by less than f32 precision,
-		// and dividing by it can overflow to infinity and NaN distances, so it is parallel.
-		let absDirection = abs( direction );
-		let parallel = absDirection <= vec3f( 1e-20 * max( max( absDirection.x, absDirection.y ), absDirection.z ) );
+		const MAX_INV = 1e18;
+		let parallel = direction == vec3f( 0.0 );
 
 		var ray: ${ traversalRayStruct };
 		ray.origin = origin;
 		ray.direction = direction;
 		ray.maxDist = maxDist;
-		ray.invDirection = select( 1.0 / select( direction, vec3f( 1.0 ), parallel ), vec3f( 0.0 ), parallel );
+		ray.invDirection = clamp( select( 1.0 / select( direction, vec3f( 1.0 ), parallel ), vec3f( MAX_INV ), parallel ), vec3f( - MAX_INV ), vec3f( MAX_INV ) );
 		ray.distScale = distScale;
 		return ray;
 
@@ -46,32 +44,19 @@ export const rayNodeDistance = wgslTagFn/* wgsl */`
 		let rate = scale * ray.invDirection;
 		let offset = ( node.origin - ray.origin ) * ray.invDirection;
 
-		var t0 = vec4f( 0.0 );
-		var t1 = vec4f( FLT_MAX );
-		for ( var i = 0; i < 3; i ++ ) {
-
-			if ( ray.invDirection[ i ] == 0.0 ) {
-
-				// Avoid 0 * infinity: a parallel axis never limits the slab interval and misses
-				// the bounds the ray origin is outside of.
-				let quantizedMin = vec4f( ( vec4u( node.bounds[ i ] ) >> SHIFTS ) & vec4u( 0xffu ) );
-				let quantizedMax = vec4f( ( vec4u( node.bounds[ i + 3 ] ) >> SHIFTS ) & vec4u( 0xffu ) );
-				let origin = vec4f( ( ray.origin[ i ] - node.origin[ i ] ) / scale[ i ] );
-				t0 = select( t0, vec4f( FLT_MAX ), ( origin < quantizedMin ) | ( origin > quantizedMax ) );
-
-			} else {
-
-				// The ray enters through the side facing it. An unused child has its minimum above
-				// its maximum and so is exited before it is entered.
-				let isNegative = ray.invDirection[ i ] < 0.0;
-				let near = select( node.bounds[ i ], node.bounds[ i + 3 ], isNegative );
-				let far = select( node.bounds[ i + 3 ], node.bounds[ i ], isNegative );
-				t0 = max( t0, vec4f( ( vec4u( near ) >> SHIFTS ) & vec4u( 0xffu ) ) * rate[ i ] + offset[ i ] );
-				t1 = min( t1, vec4f( ( vec4u( far ) >> SHIFTS ) & vec4u( 0xffu ) ) * rate[ i ] + offset[ i ] );
-
-			}
-
-		}
+		// The ray enters through the side facing it. An unused child has its minimum above its
+		// maximum and so is exited before it is entered.
+		let isNegative = ray.invDirection < vec3f( 0.0 );
+		let near = select( vec3u( node.bounds[ 0 ], node.bounds[ 1 ], node.bounds[ 2 ] ), vec3u( node.bounds[ 3 ], node.bounds[ 4 ], node.bounds[ 5 ] ), isNegative );
+		let far = select( vec3u( node.bounds[ 3 ], node.bounds[ 4 ], node.bounds[ 5 ] ), vec3u( node.bounds[ 0 ], node.bounds[ 1 ], node.bounds[ 2 ] ), isNegative );
+		let t0x = vec4f( ( vec4u( near.x ) >> SHIFTS ) & vec4u( 0xffu ) ) * rate.x + offset.x;
+		let t1x = vec4f( ( vec4u( far.x ) >> SHIFTS ) & vec4u( 0xffu ) ) * rate.x + offset.x;
+		let t0y = vec4f( ( vec4u( near.y ) >> SHIFTS ) & vec4u( 0xffu ) ) * rate.y + offset.y;
+		let t1y = vec4f( ( vec4u( far.y ) >> SHIFTS ) & vec4u( 0xffu ) ) * rate.y + offset.y;
+		let t0z = vec4f( ( vec4u( near.z ) >> SHIFTS ) & vec4u( 0xffu ) ) * rate.z + offset.z;
+		let t1z = vec4f( ( vec4u( far.z ) >> SHIFTS ) & vec4u( 0xffu ) ) * rate.z + offset.z;
+		let t0 = max( max( max( t0x, t0y ), t0z ), vec4f( 0.0 ) );
+		let t1 = min( min( min( t1x, t1y ), t1z ), vec4f( FLT_MAX ) );
 
 		return select( t0, vec4f( - 1.0 ), t1 < t0 );
 
