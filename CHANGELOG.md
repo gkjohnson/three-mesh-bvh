@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 ### Changed
 - BVHComputeData: Ray queries reject a triangle with one test rather than a branch per case, for faster ray queries.
 - BVHComputeData: The BVH is packed into four wide, 64 byte nodes that store their leaves and the bounds of their children quantized to 8 bits, for faster ray queries and a fifth of the node memory.
-- BVHComputeData: Automatically generated BVHs target 4 triangles per leaf rather than 10, for faster ray queries at the cost of more nodes.
+- BVHComputeData: Automatically generated BVHs end a leaf where the surface area heuristic says to rather than at 10 triangles, for faster ray queries at the cost of more nodes.
 - BVHComputeData: "getShapecastFn" takes "boundsDistanceFn" or "nodeDistanceFn" to traverse the nearest bounds first in place of "boundsOrderFn", which is removed.
 
 ### Fixed

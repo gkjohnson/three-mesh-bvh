@@ -23,9 +23,11 @@ import { ClusteredBVH } from './ClusteredBVH.js';
 import { BVH_STACK_DEPTH } from './tsl/constants.js';
 import { forEachInstance } from '../utils/InstanceUtilities.js';
 
-// The triangles per leaf that the generated BVHs aim for. A leaf is stored in its parent node, so
-// smaller leaves than the CPU default of 10 trade more nodes for fewer triangle tests per ray.
-const TARGET_LEAF_SIZE = 4;
+// The generated BVHs split down to one triangle per leaf, so the surface area heuristic alone ends a
+// leaf: where no split costs less than testing the triangles together. A leaf is stored in its
+// parent node, so smaller leaves than the CPU default of 10 trade more nodes for fewer triangle
+// tests per ray.
+const TARGET_LEAF_SIZE = 1;
 
 // TODO: add ability to easily update a single matrix / scene rearrangement (partial update)
 // TODO: add material support w/ function to easily update material
@@ -157,7 +159,7 @@ export class BVHComputeData {
 	 * @param {boolean} [options.autogenerateBvh=true]
 	 * When true, a {@link MeshBVH} is automatically built for any object that does not
 	 * already have `geometry.boundsTree` set, using the `SAH` split strategy
-	 * and 4 triangles per leaf for faster GPU traversal.
+	 * with the leaves ended by the heuristic rather than a triangle count for faster GPU traversal.
 	 * @param {boolean} [options.inlineTriangles=false]
 	 * When true, every triangle is stored with its vertex positions next to its vertex indices, in the
 	 * order of the BVH, so a ray query reads the triangles of a leaf from one place rather than through

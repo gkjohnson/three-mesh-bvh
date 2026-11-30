@@ -123,8 +123,8 @@ constructor(
 
 		// When true, a [MeshBVH](MeshBVH) is automatically built for any
 		// object that does not already have `geometry.boundsTree` set,
-		// using the `SAH` split strategy and 4 triangles per leaf for faster
-		// GPU traversal.
+		// using the `SAH` split strategy with the leaves ended by the
+		// heuristic rather than a triangle count for faster GPU traversal.
 		autogenerateBvh = true: boolean,
 
 		// When true, every triangle is stored with its vertex positions next
