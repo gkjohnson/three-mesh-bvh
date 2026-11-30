@@ -2,7 +2,7 @@
 import { wgslTagFn } from '../nodes/WGSLTagFnNode.js';
 import { rayStruct, bvhNodeStruct } from '../tsl/structs.js';
 import { NOT_INTERSECTED, STOP_TRAVERSAL } from '../../core/Constants.js';
-import { rayNodeDistance, rayTriangleDistance, toTraversalRay, traversalRayStruct } from './rayShapecastUtils.js';
+import { rayNodeDistance, rayTriangleDistance, rayTriangleTest, RAY_TRIANGLE_HIT, toTraversalRay, traversalRayStruct } from './rayShapecastUtils.js';
 
 /**
  * Builds the `raycastAnyHit` shapecast function: returns whether the ray hits any triangle, ending
@@ -30,7 +30,29 @@ export function getRaycastAnyHitFn( bvhData ) {
 
 			}
 		`,
-		intersectRangeFn: wgslTagFn/* wgsl */`
+		// the triangles of the inline records are tested with nothing called per triangle
+		intersectRangeFn: bvhData.inlineTriangles ? wgslTagFn/* wgsl */`
+			fn intersectRangeAnyHit( ray: ${ traversalRayStruct }, offset: u32, count: u32, indexOffset: u32, attributesOffset: u32 ) -> u32 {
+
+				for ( var ti = offset; ti < offset + count; ti = ti + 1u ) {
+
+					let base = indexOffset + ti * 3u;
+					let edge1 = bitcast<vec3f>( ${ bvhData.storage.triangles }[ base ].xyz );
+					let edge2 = bitcast<vec3f>( ${ bvhData.storage.triangles }[ base + 1u ].xyz );
+					let a = bitcast<vec3f>( ${ bvhData.storage.triangles }[ base + 2u ].xyz );
+					${ rayTriangleTest( 'ray.origin', 'ray.direction' ) }
+					if ( ${ RAY_TRIANGLE_HIT } && t >= 0.0 && t * ray.distScale < ray.maxDist ) {
+
+						return ${ STOP_TRAVERSAL }u;
+
+					}
+
+				}
+
+				return ${ NOT_INTERSECTED }u;
+
+			}
+		` : wgslTagFn/* wgsl */`
 			fn intersectRangeAnyHit( ray: ${ traversalRayStruct }, offset: u32, count: u32, indexOffset: u32, attributesOffset: u32 ) -> u32 {
 
 				for ( var ti = offset; ti < offset + count; ti = ti + 1u ) {
