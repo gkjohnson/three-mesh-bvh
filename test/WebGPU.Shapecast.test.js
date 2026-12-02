@@ -69,6 +69,12 @@ describe.skipIf( ! process.env.BVH_WEBGPU_TESTS )( 'WebGPU shapecast', () => {
 
 	} );
 
+	it( 'inserts the name of a layout TSL function', async () => {
+
+		expect( await page.evaluate( () => window.testLayoutFn() ) ).toEqual( [ 42 ] );
+
+	} );
+
 	it( 'can stop in a later object after accumulating earlier hits', async () => {
 
 		const full = await page.evaluate( () => window.testShapecast( false, true, 0 ) );

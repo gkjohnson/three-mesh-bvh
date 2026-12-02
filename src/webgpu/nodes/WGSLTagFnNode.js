@@ -1,4 +1,4 @@
-import { CodeNode, FunctionNode, Node, TSL } from 'three/webgpu';
+import { CodeNode, FunctionNode, Node } from 'three/webgpu';
 
 // minimal node that outputs a raw WGSL expression verbatim when built
 class LiteralExpression extends Node {
@@ -73,6 +73,13 @@ function extractIncludes( args ) {
 function normalizeArgs( args, builder ) {
 
 	return args.map( arg => {
+
+		// layout TSL functions insert the name of the WGSL function they build
+		if ( arg && arg.isFn && arg.shaderNode.layout ) {
+
+			arg = builder.buildFunctionNode( arg.shaderNode );
+
+		}
 
 		if ( arg && ! arg.isNode && arg instanceof Function ) {
 
@@ -315,7 +322,39 @@ const getFn = functionNode => {
 
 	};
 
-	return TSL.nodeProxyConstructor( fn, functionNode );
+	// unlike "nodeProxyConstructor", the node's methods run on the node rather than the proxy, so the builders register
+	// and declare one node whether the function is referenced as "${ fn }" or called as "fn()"
+	const boundMethods = new WeakMap();
+	return new Proxy( fn, {
+
+		get( target, prop ) {
+
+			const value = Reflect.get( functionNode, prop, functionNode );
+			if ( typeof value !== 'function' ) {
+
+				return value;
+
+			}
+
+			let bound = boundMethods.get( value );
+			if ( bound === undefined ) {
+
+				bound = value.bind( functionNode );
+				boundMethods.set( value, bound );
+
+			}
+
+			return bound;
+
+		},
+
+		set( target, prop, value ) {
+
+			return Reflect.set( functionNode, prop, value, functionNode );
+
+		},
+
+	} );
 
 };
 

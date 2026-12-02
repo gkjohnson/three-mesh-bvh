@@ -1,6 +1,6 @@
 import { BoxGeometry, BufferAttribute, DataUtils, Mesh, OrthographicCamera, PerspectiveCamera, Ray, TorusKnotGeometry, Vector3 } from 'three';
 import { WebGPURenderer, StorageBufferAttribute, StructTypeNode } from 'three/webgpu';
-import { storage, uint, uniform } from 'three/tsl';
+import { storage, uint, uniform, Fn } from 'three/tsl';
 import { MeshBVH, NOT_INTERSECTED, INTERSECTED, STOP_TRAVERSAL } from '../../src/index.js';
 import { BVHComputeData, ndcToCameraRay, wgslTagFn, rayStruct, rayIntersectionResultStruct, pointQueryResultStruct, bvhNodeBoundsStruct } from '../../src/webgpu/index.js';
 
@@ -102,6 +102,14 @@ async function init() {
 		`(), 5 );
 
 	};
+
+	// a layout TSL function referenced by name in a template
+	const double = Fn( ( [ value ] ) => value.mul( 2 ), { value: 'uint', return: 'uint' } );
+	window.testLayoutFn = async () => readCompute( output => wgslTagFn`
+		fn layoutFn() -> void {
+			${ output }[ 0 ] = ${ double }( 21u );
+		}
+	`(), 1 );
 
 	window.testRays = async () => readCompute( output => wgslTagFn`
 		fn rays() -> void {
