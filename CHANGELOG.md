@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 ## Unreleased
 ### Fixed
 - wgslTagFn: Functions referenced as "${ fn }" in one shader and called as "fn()" in another, built separately, being declared twice.
+- wgslTagFn: TSL functions with a layout, referenced as "${ fn }", being called with the builder rather than inserting their name.
 
 ## [0.10.0] - 2026-11-24
 ### Added

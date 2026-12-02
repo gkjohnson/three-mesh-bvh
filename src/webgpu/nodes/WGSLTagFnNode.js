@@ -74,6 +74,13 @@ function normalizeArgs( args, builder ) {
 
 	return args.map( arg => {
 
+		// layout TSL functions insert the name of the WGSL function they build
+		if ( arg && arg.isFn && arg.shaderNode.layout ) {
+
+			arg = builder.buildFunctionNode( arg.shaderNode );
+
+		}
+
 		if ( arg && ! arg.isNode && arg instanceof Function ) {
 
 			arg = arg( builder );
