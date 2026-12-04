@@ -173,7 +173,9 @@ export class WGSLTagFnNode extends FunctionNode {
 	setup( builder ) {
 
 		super.setup( builder );
-		getNormalizedArgs( this, builder );
+
+		// kept for three-gpu-pathtracer 0.0.30, which patches "getNodeFunction" with a copy that reads it
+		this._normalizedArgs = getNormalizedArgs( this, builder );
 
 	}
 
