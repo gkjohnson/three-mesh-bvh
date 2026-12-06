@@ -518,6 +518,7 @@ describe.skipIf( ! IS_REVISION_185 )( 'BVHComputeData', () => {
 
 		const groupedMesh = new Mesh( grouped );
 		const singleMesh = new Mesh( single );
+		singleMesh.visible = false;
 		const data = new BVHComputeData( [ groupedMesh, singleMesh ], { attributes: { position: 'vec3f' } } );
 		expect( data.getObjectInfo( groupedMesh ) ).toBe( null );
 		await data.update();
@@ -574,6 +575,7 @@ describe.skipIf( ! IS_REVISION_185 )( 'BVHComputeData', () => {
 			const info = data.getObjectInfo( groupedMesh, 0, g );
 			objectIndices.add( info.objectIndex );
 			expect( info.primitiveCount ).toBe( group.count / 3 );
+			expect( info.visible ).toBe( true );
 			expect( readTriangles( info ) ).toEqual( expectedTriangles( grouped, group.start, group.count ) );
 
 		} );
@@ -582,6 +584,7 @@ describe.skipIf( ! IS_REVISION_185 )( 'BVHComputeData', () => {
 		objectIndices.add( singleInfo.objectIndex );
 		expect( singleInfo.primitiveOffset ).toBe( 0 );
 		expect( singleInfo.primitiveCount ).toBe( single.index.count / 3 );
+		expect( singleInfo.visible ).toBe( false );
 		expect( readTriangles( singleInfo ) ).toEqual( expectedTriangles( single, 0, single.index.count ) );
 
 		// every group is its own object, and all of a geometry's groups share its block
@@ -601,6 +604,10 @@ describe.skipIf( ! IS_REVISION_185 )( 'BVHComputeData', () => {
 			expect( data.getObjectInfo( info.object, info.instanceId, info.group ) ).toEqual( info );
 
 		} );
+
+		singleMesh.visible = true;
+		data.updateTransforms();
+		expect( data.getObjectInfo( singleMesh ).visible ).toBe( true );
 
 	} );
 

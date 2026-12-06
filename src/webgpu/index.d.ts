@@ -8,6 +8,7 @@ export interface ObjectInfo {
 	instanceId: number;
 	group: number;
 	objectIndex: number;
+	visible: boolean;
 	indexOffset: number;
 	attributesOffset: number;
 	primitiveOffset: number;

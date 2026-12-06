@@ -33,6 +33,9 @@ const _matrix = /* @__PURE__ */ new Matrix4();
 const _inverseMatrix = /* @__PURE__ */ new Matrix4();
 const _range = { start: 0, count: 0, vertexStart: 0, vertexCount: 0 };
 
+// StructTypeNode does not expose member offsets; keep this in sync with writeObjectRecord.
+const OBJECT_RECORD_VISIBLE_WORD = 32;
+
 // functions
 function isObjectVisible( object ) {
 
@@ -100,6 +103,7 @@ function toObject3D( item ) {
  * @property {number} group - Index of the BVH root, one per geometry group and each packed as its own object.
  *   Always 0 for an indirect BVH, which has a single root.
  * @property {number} objectIndex - Index of the object's record in `storage.objects`. Hits report it as `objectIndex`.
+ * @property {boolean} visible - Visibility flag stored in the object record by the last update or transform update.
  * @property {number} indexOffset - Where the index data of the object's geometry starts in `storage.geometry`,
  *   in 32-bit words. Shared by the objects of a geometry's groups.
  * @property {number} attributesOffset - Where the vertex attributes of the object's geometry start in
@@ -632,7 +636,7 @@ export class BVHComputeData {
 
 		}
 
-		transformBufferU32[ writeOffset * structs.objectRecord.getLength() + 32 ] = visible ? 1 : 0;
+		transformBufferU32[ writeOffset * structs.objectRecord.getLength() + OBJECT_RECORD_VISIBLE_WORD ] = visible ? 1 : 0;
 
 		// write where the object's geometry starts in the geometry buffer
 		// TODO: the member offsets are hardcoded since three.js's StructTypeNode doesn't expose or cache
@@ -768,11 +772,14 @@ export class BVHComputeData {
 		// A non-indirect bvh built over a sub-range stores leaf offsets from the start of the whole
 		// geometry, which are shifted back by the range's triangle start when packed.
 		const primitiveShift = bvh.indirect ? 0 : - range.start / 3;
+		const objectRecords = this.storage.objects.value.array;
+		const visibleOffset = objectIndex * this.structs.objectRecord.getLength() + OBJECT_RECORD_VISIBLE_WORD;
 		return {
 			object,
 			instanceId,
 			group,
 			objectIndex,
+			visible: objectRecords[ visibleOffset ] !== 0,
 			indexOffset,
 			attributesOffset,
 			primitiveOffset: packed.primitiveRange.offset + primitiveShift,
