@@ -3,8 +3,13 @@ import { wgslTagFn } from '../nodes/WGSLTagFnNode.js';
 import { bvhNodeStruct } from '../tsl/structs.js';
 
 // A ray with what the traversal needs of it derived once per ray and object rather than per node.
-// "invDirection" is 0 on the axes the ray is parallel to, "maxDist" is the largest float for an
-// unbounded ray and "distScale" converts a distance along the ray to world space.
+// "invDirection" is clamped to +-1e18, which is what it is on an axis the ray is parallel to, so the
+// test against the bounds of a node needs no case for such an axis: the distances to both sides of
+// its slab are huge and of the same sign where the origin is outside the slab, which misses, and of
+// opposite signs where it is inside, which limits nothing. A ray parallel to an axis that starts
+// within about 1e-5 of a quantization step of the bounds of a child can miss that child, as the
+// distances no longer resolve which side of the step the origin is on. "maxDist" is the largest
+// float for an unbounded ray and "distScale" converts a distance along the ray to world space.
 export const traversalRayStruct = new StructTypeNode( {
 	origin: 'vec3f',
 	direction: 'vec3f',
