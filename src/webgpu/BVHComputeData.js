@@ -20,12 +20,12 @@ import { getTriangleIndicesFn, getVertexFn, getVertexPositionFn } from './shapec
 import { getClosestPointToPointFn } from './shapecastFns/getClosestPointToPointFn.js';
 import { SAH } from '../core/Constants.js';
 import { ClusteredBVH } from './ClusteredBVH.js';
+import { BVH_STACK_DEPTH } from './tsl/constants.js';
+import { forEachInstance } from '../utils/InstanceUtilities.js';
 
 // The triangles per leaf that the generated BVHs aim for. A leaf is stored in its parent node, so
 // smaller leaves than the CPU default of 10 trade more nodes for fewer triangle tests per ray.
 const TARGET_LEAF_SIZE = 4;
-import { BVH_STACK_DEPTH } from './tsl/constants.js';
-import { forEachInstance } from '../utils/InstanceUtilities.js';
 
 // TODO: add ability to easily update a single matrix / scene rearrangement (partial update)
 // TODO: add material support w/ function to easily update material
