@@ -2,7 +2,7 @@
 import { wgslTagFn } from '../nodes/WGSLTagFnNode.js';
 import { rayStruct, bvhNodeStruct } from '../tsl/structs.js';
 import { NOT_INTERSECTED, STOP_TRAVERSAL } from '../../core/Constants.js';
-import { rayNodeDistance, rayTriangleDistance, toTraversalRay, traversalRayStruct } from './rayShapecastUtils.js';
+import { rayNodeDistance, rayTriangleDistance, rayTriangleTest, RAY_TRIANGLE_HIT, toTraversalRay, traversalRayStruct } from './rayShapecastUtils.js';
 
 /**
  * Builds the `raycastAnyHit` shapecast function: returns whether the ray hits any triangle, ending
@@ -40,15 +40,8 @@ export function getRaycastAnyHitFn( bvhData ) {
 					let edge1 = bitcast<vec3f>( ${ bvhData.storage.triangles }[ base ].xyz );
 					let edge2 = bitcast<vec3f>( ${ bvhData.storage.triangles }[ base + 1u ].xyz );
 					let a = bitcast<vec3f>( ${ bvhData.storage.triangles }[ base + 2u ].xyz );
-					let n = cross( edge1, edge2 );
-					let det = - dot( ray.direction, n );
-					let invdet = 1.0 / det;
-					let AO = ray.origin - a;
-					let DAO = cross( AO, ray.direction );
-					let u = dot( edge2, DAO ) * invdet;
-					let v = - dot( edge1, DAO ) * invdet;
-					let t = dot( AO, n ) * invdet;
-					if ( abs( det ) >= 1e-15 && u >= 0.0 && v >= 0.0 && u + v <= 1.0 && t >= 0.0 && t * ray.distScale < ray.maxDist ) {
+					${ rayTriangleTest( 'ray.origin', 'ray.direction' ) }
+					if ( ${ RAY_TRIANGLE_HIT } && t >= 0.0 && t * ray.distScale < ray.maxDist ) {
 
 						return ${ STOP_TRAVERSAL }u;
 

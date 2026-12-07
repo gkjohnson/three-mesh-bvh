@@ -2,7 +2,7 @@
 import { float, uint, vec3 } from 'three/tsl';
 import { wgslTagCode, wgslTagFn } from '../nodes/WGSLTagFnNode.js';
 import { rayStruct, rayIntersectionResultStruct, bvhNodeStruct } from '../tsl/structs.js';
-import { rayNodeDistance, toTraversalRay, traversalRayStruct } from './rayShapecastUtils.js';
+import { rayNodeDistance, rayTriangleTest, RAY_TRIANGLE_HIT, toTraversalRay, traversalRayStruct } from './rayShapecastUtils.js';
 
 /**
  * Builds the `raycastFirstHit` shapecast function: traverses the BVH front to back and returns the
@@ -60,16 +60,9 @@ export function getRaycastFirstHitFn( bvhData ) {
 					let edge2 = tri[ 1 ];
 					let a = tri[ 2 ];
 					` }
-					let n = cross( edge1, edge2 );
-					let det = - dot( ray.direction, n );
-					let invdet = 1.0 / det;
-					let AO = ray.origin - a;
-					let DAO = cross( AO, ray.direction );
-					let u = dot( edge2, DAO ) * invdet;
-					let v = - dot( edge1, DAO ) * invdet;
-					let t = dot( AO, n ) * invdet;
+					${ rayTriangleTest( 'ray.origin', 'ray.direction' ) }
 					let dist = t * ray.distScale;
-					if ( abs( det ) >= 1e-15 && u >= 0.0 && v >= 0.0 && u + v <= 1.0 && t >= 0.0 && dist < ${ closest } ) {
+					if ( ${ RAY_TRIANGLE_HIT } && t >= 0.0 && dist < ${ closest } ) {
 
 						${ closest } = dist;
 						${ closestHit } = vec3f( u, v, det );
