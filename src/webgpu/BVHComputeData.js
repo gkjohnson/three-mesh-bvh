@@ -661,7 +661,7 @@ export class BVHComputeData {
 		const { autogenerateBvh, _bvhCache } = this;
 
 		let bvh = null;
-		if ( object.boundsTree || object.isSkinnedMesh ) {
+		if ( object.boundsTree || object.isSkinnedMesh || ( object.isMesh && object.morphTargetInfluences ) ) {
 
 			// this is a case where a mesh has morph targets and skinned meshes
 			const geometry = object.geometry;
