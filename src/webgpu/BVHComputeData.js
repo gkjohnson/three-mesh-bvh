@@ -98,7 +98,6 @@ function toObject3D( item ) {
  * @property {Object3D} object - The mesh.
  * @property {number} instanceId - Instance index (relevant for InstancedMesh / BatchedMesh).
  * @property {number} group - Index of the BVH root, one per geometry group and each packed as its own object.
- *   Always 0 for an indirect BVH, which has a single root.
  * @property {number} objectIndex - Index of the object's record in `storage.objects`. Hits report it as `objectIndex`.
  * @property {number} indexOffset - Where the index data of the object's geometry starts in `storage.geometry`,
  *   in 32-bit words. Shared by the objects of a geometry's groups.

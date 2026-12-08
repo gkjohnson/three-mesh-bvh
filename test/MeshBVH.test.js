@@ -199,6 +199,34 @@ describe( 'Bounds Tree', () => {
 
 	} );
 
+	it( 'should build a root per geometry group in indirect mode', () => {
+
+		const geo = new TorusGeometry( 5, 5, 400, 100 );
+		const groupCount = 10;
+		const groupSize = geo.index.array.length / groupCount;
+		for ( let g = 0; g < groupCount; g ++ ) {
+
+			geo.addGroup( g * groupSize, groupSize, 0 );
+
+		}
+
+		const bvh = new MeshBVH( geo, { indirect: true } );
+		expect( bvh._roots ).toHaveLength( groupCount );
+		expect( validateBounds( bvh ) ).toBe( true );
+
+		// each root's span of the indirect buffer only holds the triangles of its own group
+		const groupTriangles = groupSize / 3;
+		const indirectBuffer = bvh._indirectBuffer;
+		for ( let i = 0, l = indirectBuffer.length; i < l; i ++ ) {
+
+			const rootGroup = Math.floor( i / groupTriangles );
+			const triangleGroup = Math.floor( indirectBuffer[ i ] / groupTriangles );
+			expect( triangleGroup ).toBe( rootGroup );
+
+		}
+
+	} );
+
 	it( 'should create a correctly sized and typed index if one does not exist', () => {
 
 		const geom = new BufferGeometry();

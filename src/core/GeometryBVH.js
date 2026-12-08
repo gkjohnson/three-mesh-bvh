@@ -187,8 +187,16 @@ export class GeometryBVH extends BVH {
 		// TODO: can we avoid passing options in here
 		if ( this.indirect ) {
 
-			return [ { offset: 0, count: this._indirectBuffer.length } ];
+			// the indirect buffer lists each group's primitives in turn, so each group gets its own root like a
+			// non-indirect build
+			let offset = 0;
+			return getRootPrimitiveRanges( this.geometry, range, this.primitiveStride ).map( ( { count } ) => {
 
+				const root = { offset, count };
+				offset += count;
+				return root;
+
+			} );
 
 		} else {
 
