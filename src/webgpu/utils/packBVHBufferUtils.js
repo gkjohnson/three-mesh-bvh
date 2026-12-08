@@ -12,9 +12,8 @@ export const GPU_UINT32_PER_NODE = GPU_BYTES_PER_NODE / 4;
 // scratch
 const _def = /* @__PURE__ */ new Vector4();
 const _vec = /* @__PURE__ */ new Vector4();
+const _position = /* @__PURE__ */ new Vector3();
 const _defArray = [ 0, 0, 0, 0 ];
-const _morphOffset = /* @__PURE__ */ new Vector3();
-const _morphValue = /* @__PURE__ */ new Vector3();
 
 // writes the bounds of a source node into "target" at float offset "t32", turning the
 // [ Infinity, - Infinity ] bounds of an empty leaf into [ 1, - 1 ] so the GPU never enters it
@@ -410,45 +409,9 @@ export function getAttributeLayout( attributes ) {
 
 }
 
-// adds the mesh's weighted morph target offsets for vertex "index" to the xyz of "target", like three's
-// "Mesh.getVertexPosition"
-function applyMorphTargets( mesh, morphAttributes, index, target ) {
-
-	const { morphTargetInfluences } = mesh;
-	const { morphTargetsRelative } = mesh.geometry;
-	_morphOffset.set( 0, 0, 0 );
-	for ( let i = 0, l = morphAttributes.length; i < l; i ++ ) {
-
-		const influence = morphTargetInfluences[ i ];
-		if ( influence === 0 ) {
-
-			continue;
-
-		}
-
-		_morphValue.fromBufferAttribute( morphAttributes[ i ], index );
-		if ( ! morphTargetsRelative ) {
-
-			_morphValue.x -= target.x;
-			_morphValue.y -= target.y;
-			_morphValue.z -= target.z;
-
-		}
-
-		_morphOffset.addScaledVector( _morphValue, influence );
-
-	}
-
-	target.x += _morphOffset.x;
-	target.y += _morphOffset.y;
-	target.z += _morphOffset.z;
-
-}
-
 /**
  * Writes a BVH's per-vertex attributes into the shared attribute buffer at the offsets given by the
- * layout, filling missing attributes with their defaults and applying morph targets and bone transforms for posed
- * meshes.
+ * layout, filling missing attributes with their defaults and applying bone transforms for skinned meshes.
  *
  * @private
  * @param {Object} bvh
@@ -460,7 +423,7 @@ function applyMorphTargets( mesh, morphAttributes, index, target ) {
  */
 export function appendGeometryData( bvh, range, writeOffset, target, layout, bvhData ) {
 
-	// if "mesh" is present then it is assumed to be a SkinnedMeshBVH, posed by its morph targets and bones
+	// if "mesh" is present then it is assumed to be a SkinnedMeshBVH
 	const { geometry, mesh = null } = bvh;
 	const { vertexStart, vertexCount } = range;
 	const { members, stride } = layout;
@@ -470,14 +433,12 @@ export function appendGeometryData( bvh, range, writeOffset, target, layout, bvh
 		const attr = geometry.attributes[ name ];
 		bvhData.getDefaultAttributeValue( name, _def );
 
-		const isPosed = mesh && ( name === 'position' || name === 'normal' || name === 'tangent' );
-		const isSkinned = isPosed && mesh.isSkinnedMesh;
-		const morphAttributes = isPosed && mesh.morphTargetInfluences ? geometry.morphAttributes[ name ] : null;
+		const isSkinned = mesh && ( name === 'position' || name === 'normal' || name === 'tangent' );
 
 		// copy straight from the backing array since per-vertex accessors dominate update time on large
-		// scenes. Normalized, half float, posed and packed values need the accessor path below to be converted.
+		// scenes. Normalized, half float, skinned and packed values need the accessor path below to be converted.
 		const isPacked = structType !== type;
-		if ( attr && ! isPosed && ! isPacked && ! attr.normalized && ! attr.isFloat16BufferAttribute ) {
+		if ( attr && ! isSkinned && ! isPacked && ! attr.normalized && ! attr.isFloat16BufferAttribute ) {
 
 			const { itemSize } = attr;
 			const array = attr.isInterleavedBufferAttribute ? attr.data.array : attr.array;
@@ -525,15 +486,19 @@ export function appendGeometryData( bvh, range, writeOffset, target, layout, bvh
 
 				}
 
-				if ( morphAttributes ) {
-
-					applyMorphTargets( mesh, morphAttributes, i + vertexStart, _vec );
-
-				}
-
 				if ( isSkinned ) {
 
-					mesh.applyBoneTransform( i + vertexStart, _vec );
+					if ( name === 'position' ) {
+
+						// posed by the morph targets and bones, as the BVH bounds are
+						mesh.getVertexPosition( i + vertexStart, _position );
+						_vec.set( _position.x, _position.y, _position.z, _vec.w );
+
+					} else if ( mesh.isSkinnedMesh ) {
+
+						mesh.applyBoneTransform( i + vertexStart, _vec );
+
+					}
 
 				}
 
