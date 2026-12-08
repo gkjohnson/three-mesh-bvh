@@ -249,8 +249,10 @@ export class LineBVH extends LineLoopBVH {
 
 	getRootRanges( ...args ) {
 
+		// the open line has no segment starting at its last vertex. three.js raycasts a line as one strip regardless of
+		// its groups, so only the last root ends early
 		const res = super.getRootRanges( ...args );
-		res.forEach( group => group.count -- );
+		res[ res.length - 1 ].count --;
 		return res;
 
 	}
