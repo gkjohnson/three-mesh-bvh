@@ -94,6 +94,14 @@ describe.skipIf( ! process.env.BVH_WEBGPU_TESTS )( 'WebGPU shapecast', () => {
 
 	} );
 
+	it( 'hits with direction components too small for the quantized node step', async () => {
+
+		const result = await page.evaluate( () => window.testTinyDirectionRays() );
+		expect( result ).toEqual( [ 450, 450, 450, 450, 450 ] );
+		expect( errors ).toEqual( [] );
+
+	} );
+
 	it( 'matches CPU raycasts against overlapping meshes, before and after their transforms update', async () => {
 
 		const { before, after } = await page.evaluate( () => window.testSceneRays() );
