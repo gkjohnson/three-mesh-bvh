@@ -18,8 +18,8 @@ intersectRayTriangle: FunctionNode
 ```
 
 WGSL function node that tests a ray against a single triangle and returns an
-[rayIntersectionResultStruct](rayIntersectionResultStruct) result. Useful when writing a custom `intersectRangeFn`
-for [BVHComputeData#getShapecastFn](BVHComputeData#getShapecastFn).
+[rayIntersectionResultStruct](#rayintersectionresultstruct) result. Useful when writing a custom `intersectRangeFn`
+for [BVHComputeData#getShapecastFn](#getshapecastfn).
 
 ### ndcToCameraRay
 
@@ -65,14 +65,14 @@ WGSL struct node describing a closest-point query result, including the world-sp
 closest point, squared distance, barycentric coordinates, face normal, side, triangle
 indices, and the object index within the TLAS.
 
-Barycoord convention matches [rayIntersectionResultStruct](rayIntersectionResultStruct): `(bary_a, bary_b, bary_c)`
+Barycoord convention matches [rayIntersectionResultStruct](#rayintersectionresultstruct): `(bary_a, bary_b, bary_c)`
 where each component is the weight for the corresponding vertex in `faceIndices.xyz`.
 
 ## BVHComputeData
 
 Packs one or more scene objects into GPU-accessible BVH buffers (TLAS + BLAS) for use
 in WebGPU compute shaders via the Three.js TSL node system. After construction, call
-[BVHComputeData#update](BVHComputeData#update) to populate the storage buffers, then reference
+[BVHComputeData#update](#update) to populate the storage buffers, then reference
 `this.storage` and `this.fns` in your compute shader nodes.
 
 `this.fns` provides the following WGSL functions:
@@ -102,11 +102,16 @@ No alpha or material tests are applied.
 > [!NOTE]
 > This class requires three.js r185 or higher.
 
+
 ### .constructor
 
 ```js
 constructor(
+	// Scene objects to include. A single item or array of
+	// Object3D, BufferGeometry, or GeometryBVH instances are all
+	// accepted and wrapped automatically in a BVH.
 	objects: Object3D | BufferGeometry | GeometryBVH | Array,
+
 	{
 		// Type map for the interleaved per-vertex attribute buffer.
 		// Keys are geometry attribute names; values are `'f32'`,
@@ -119,7 +124,7 @@ constructor(
 		// and unpacks to a `vec4f`.
 		attributes = { position: 'vec4f' }: Record<string, string>,
 
-		// When true, a [MeshBVH](MeshBVH) is automatically built for any
+		// When true, a MeshBVH is automatically built for any
 		// object that does not already have `geometry.boundsTree` set,
 		// using the `SAH` split strategy for faster GPU traversal.
 		autogenerateBvh = true: boolean,
@@ -134,6 +139,7 @@ getRootObject(): Object3D
 ```
 
 Returns the representative root object for the scene to be constructed.
+
 
 
 ### .getShapecastFn
@@ -195,6 +201,7 @@ merged stack/loop for a custom shape type. The returned function signature is:
 `fn name( shape: ShapeStruct[, result: ptr<function, ResultStruct>] ) -> bool`
 
 
+
 ### .update
 
 ```js
@@ -204,13 +211,14 @@ async update(): Promise<void>
 Rebuilds all GPU storage buffers from the current scene state. Must be called at least
 once before using `this.storage` or `this.fns` in a shader, and again whenever the
 scene topology changes (objects added/removed, geometry modified). Awaits
-[BVHComputeData#getBVH](BVHComputeData#getBVH) for every object and instance first, so an override may build
+[BVHComputeData#getBVH](#getbvh) for every object and instance first, so an override may build
 the BVHs asynchronously as long as it returns the built BVH synchronously afterward. The BVHs
 are all requested at once.
 
 > [!NOTE]
 > When "update" is called again before an earlier call finishes, only the latest call writes the
 > buffers. The earlier ones resolve without changing them.
+
 
 ### .updateTransforms
 
@@ -221,16 +229,26 @@ updateTransforms(): void
 Refits the clustered BVH and rewrites every record in `storage.objects` from the objects'
 current world matrices. Call this when object transforms or visibility change but the scene
 topology does not. The object indices are derived from the clustered BVH's primitive buffer,
-so they match those written by [BVHComputeData#update](BVHComputeData#update).
+so they match those written by [BVHComputeData#update](#update).
+
 
 
 ### .writeObjectRecord
 
 ```js
 writeObjectRecord(
+	// The object, its instance index and group, and the index of
+	// its record, as in `ObjectInfo`.
 	info: Object,
+
+	// Matrix pre-multiplied onto the object's world matrix
+	// (usually the inverse TLAS root matrix).
 	premultiplyMatrix: Matrix4,
+
+	// Index of the record to write into.
 	writeOffset: number,
+
+	// Destination buffer.
 	targetBuffer: ArrayBuffer
 ): void
 ```
@@ -241,12 +259,19 @@ in a subclass to write additional per-object data (e.g. material index) into mem
 after the base record's.
 
 
+
 ### .getBVH
 
 ```js
 getBVH(
+	// The object to generate a BVH for.
 	object: Object3D,
+
+	// Instance index (relevant for InstancedMesh / BatchedMesh).
 	instanceId: number,
+
+	// Populated with the object's geometry range. Every field must
+	// be written.
 	rangeTarget: Object
 ): MeshBVH | SkinnedMeshBVH | null | Promise<(MeshBVH|SkinnedMeshBVH|null)>
 ```
@@ -260,17 +285,25 @@ the BVH is being built, and the BVH itself once it is.
 > It may be called multiple times for the same object during an update and must be monotonic
 > over that period: the same promise while the BVH builds, then the built BVH.
 
+
 ### .getObjectInfo
 
 ```js
 getObjectInfo(
+	// The mesh.
 	object: Object3D,
+
+	// Instance index (relevant for InstancedMesh / BatchedMesh).
 	instanceId = 0: number,
+
+	// Index of the BVH root, one per geometry group and each
+	// packed as its own object.
 	group = 0: number
 ): ObjectInfo | null
 ```
 
-Returns where an object was packed by the last [BVHComputeData#update](BVHComputeData#update), or null if it was not.
+Returns where an object was packed by the last [BVHComputeData#update](#update), or null if it was not.
+
 
 
 ### .getAllObjectInfo
@@ -279,17 +312,25 @@ Returns where an object was packed by the last [BVHComputeData#update](BVHComput
 getAllObjectInfo(): Array<ObjectInfo>
 ```
 
-Returns where every object was packed by the last [BVHComputeData#update](BVHComputeData#update), in object index order.
+Returns where every object was packed by the last [BVHComputeData#update](#update), in object index order.
+
 
 
 ### .getDefaultAttributeValue
 
 ```js
-getDefaultAttributeValue( key: string, target: Vector4 ): Vector4
+getDefaultAttributeValue(
+	// Attribute name (e.g. `'position'`, `'normal'`).
+	key: string,
+
+	// Receives the default value.
+	target: Vector4
+): Vector4
 ```
 
 Returns the default vec4 value written to the attribute buffer for vertices that lack
 a given attribute. Override to change per-attribute defaults.
+
 
 
 ### .dispose
@@ -301,9 +342,11 @@ dispose(): void
 Releases GPU resources held by this instance.
 
 
+
 ## AttributeLayout
 
 The tightly packed per-vertex attribute layout, as in `BVHComputeData.attributeLayout`.
+
 
 
 ### .members
@@ -325,6 +368,7 @@ Vertex stride in 32-bit words.
 ## AttributeLayoutMember
 
 An attribute in the packed per-vertex layout.
+
 
 
 ### .name
@@ -371,6 +415,7 @@ Size in 32-bit words.
 
 Where an object is packed in the storage buffers, as returned by `BVHComputeData.getObjectInfo` and
 `BVHComputeData.getAllObjectInfo`.
+
 
 
 ### .object
