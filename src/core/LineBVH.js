@@ -260,8 +260,9 @@ export class LineBVH extends LineLoopBVH {
 
 	getRootRanges( ...args ) {
 
+		// a line has one fewer segment than vertices, but an empty range has none
 		const res = super.getRootRanges( ...args );
-		res.forEach( group => group.count -- );
+		res.forEach( group => group.count = Math.max( group.count - 1, 0 ) );
 		return res;
 
 	}
