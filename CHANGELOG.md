@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 ## Unreleased
 ### Fixed
 - wgslTagFn: Reading a function call's type before the function node is set up throwing an error.
+- LineLoopBVH: Closing the loop to the vertex after the draw range rather than its first vertex.
 - BVHComputeData: Meshes with morph targets being written in their base shape.
 
 ## [0.10.0] - 2026-11-24
