@@ -18,7 +18,7 @@ import {
 	Vector3,
 	Vector4,
 } from 'three';
-import { appendGeometryData, getAttributeLayout } from '../src/webgpu/utils/packBVHBufferUtils.js';
+import { appendGeometryData, getAttributeLayout, getPackedSubtreeInfo } from '../src/webgpu/utils/packBVHBufferUtils.js';
 import { CENTER, computeBatchedBoundsTree, MeshBVH, ObjectBVH } from '../src/index.js';
 import { runTestMatrix } from './utils.js';
 
@@ -464,6 +464,16 @@ describe.skipIf( ! IS_REVISION_185 )( 'BVHComputeData', () => {
 
 		const data = new BVHComputeData( new Mesh( geometry ) );
 		await expect( data.update() ).rejects.toThrow( 'BVH depth overruns the compute stack depth' );
+
+	} );
+
+	it( 'counts a stack entry for a node whose children are all leaves.', () => {
+
+		// two triangles in separate leaves of one wide node, which a ray hitting both pushes
+		const geometry = new BufferGeometry();
+		geometry.setAttribute( 'position', new BufferAttribute( new Float32Array( [ 0, 0, 0, 1, 0, 0, 0, 1, 0, 5, 0, 0, 6, 0, 0, 5, 1, 0 ] ), 3 ) );
+		const bvh = new MeshBVH( geometry, { targetLeafSize: 1 } );
+		expect( getPackedSubtreeInfo( bvh._roots[ 0 ] ) ).toEqual( { nodeCount: 1, stackDepth: 1 } );
 
 	} );
 
