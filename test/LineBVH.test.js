@@ -163,6 +163,59 @@ describe.skipIf( parseInt( REVISION ) < 175 )( 'LineLoopBVH draw range', () => {
 
 } );
 
+describe.skipIf( parseInt( REVISION ) < 175 )( 'LineBVH empty range', () => {
+
+	const cases = [
+		{ name: 'no vertices', vertices: 0, start: 0, count: Infinity },
+		{ name: 'an empty draw range', vertices: 6, start: 2, count: 0 },
+		{ name: 'a single vertex draw range', vertices: 6, start: 2, count: 1 },
+	];
+
+	for ( const indexed of [ false, true ] ) {
+
+		for ( const { name, vertices, start, count } of cases ) {
+
+			it( `builds with ${ name } and indexed: ${ indexed }`, () => {
+
+				const positions = [];
+				for ( let i = 0; i < vertices; i ++ ) {
+
+					positions.push( i, 0, 0 );
+
+				}
+
+				const geometry = new BufferGeometry();
+				geometry.setAttribute( 'position', new Float32BufferAttribute( positions, 3 ) );
+				if ( indexed ) {
+
+					geometry.setIndex( Array.from( { length: vertices }, ( v, i ) => i ) );
+
+				}
+
+				geometry.setDrawRange( start, count );
+				geometry.computeBoundsTree( { type: LineBVH } );
+
+				const line = new Line( geometry );
+				line.updateMatrixWorld();
+
+				const raycaster = new Raycaster( new Vector3( 2.5, 0, 1 ), new Vector3( 0, 0, - 1 ) );
+				raycaster.params.Line.threshold = 0.1;
+
+				const bvhHits = raycaster.intersectObject( line );
+				geometry.boundsTree = null;
+				const ogHits = raycaster.intersectObject( line );
+
+				expect( bvhHits ).toEqual( ogHits );
+				expect( bvhHits ).toHaveLength( 0 );
+
+			} );
+
+		}
+
+	}
+
+} );
+
 function runSuiteWithOptions( options ) {
 
 	const transformSeed = Math.floor( Math.random() * 1e10 );
