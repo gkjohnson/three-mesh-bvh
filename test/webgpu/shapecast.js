@@ -126,6 +126,32 @@ async function init() {
 		}
 	`(), 10 );
 
+	// Rays down -z onto a 4000 unit wide box, with an x direction small enough that the quantized
+	// step of a wide node divided by it overflows. Returns the hit distance of each ray, times 100.
+	window.testTinyDirectionRays = async () => {
+
+		const geometry = new BoxGeometry( 4000, 4000, 1 );
+		geometry.boundsTree = new MeshBVH( geometry, { targetLeafSize: 1 } );
+		const bigData = new BVHComputeData( new Mesh( geometry ) );
+		await bigData.update();
+		const result = await readCompute( output => wgslTagFn`
+			fn tinyDirectionRays() -> void {
+				let dx = array<f32, 5>( 0.0, 2e-38, - 2e-38, 1e-30, 1e-6 );
+				for ( var i = 0u; i < 5u; i ++ ) {
+					var ray: ${ rayStruct };
+					ray.origin = vec3f( 0.5, 0.5, 5.0 );
+					ray.direction = vec3f( dx[ i ], 0.0, - 1.0 );
+					var hit: ${ rayIntersectionResultStruct };
+					let didHit = ${ bigData.fns.raycastFirstHit }( ray, &hit );
+					${ output }[ i ] = select( 0u, u32( round( hit.dist * 100.0 ) ), didHit && ${ bigData.fns.raycastAnyHit }( ray ) );
+				}
+			}
+		`(), 5 );
+		bigData.dispose();
+		return result;
+
+	};
+
 	// Random rays against overlapping transformed meshes, before and after the meshes move. Returns
 	// the number of rays that hit and how many disagree with the CPU on the hit or its distance.
 	window.testSceneRays = async () => {

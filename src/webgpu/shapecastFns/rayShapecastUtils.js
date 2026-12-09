@@ -12,7 +12,10 @@ export const rayNodeDistance = wgslTagFn/* wgsl */`
 		// the distance to a quantized plane "q" on an axis is "q * rate + offset"
 		let exponents = ( vec3u( node.exponents ) >> vec3u( 0u, 8u, 16u ) ) & vec3u( 0xffu );
 		let scale = bitcast<vec3f>( exponents << vec3u( 23u ) );
-		let parallel = ray.direction == vec3f( 0.0 );
+		// A component this much smaller than the largest moves the ray by less than f32 precision,
+		// and dividing the step by it can overflow to infinity and NaN distances, so it is parallel.
+		let absDirection = abs( ray.direction );
+		let parallel = absDirection <= vec3f( 1e-20 * max( max( absDirection.x, absDirection.y ), absDirection.z ) );
 		let invDir = 1.0 / select( ray.direction, vec3f( 1.0 ), parallel );
 		let rate = scale * invDir;
 		let offset = ( node.origin - ray.origin ) * invDir;
