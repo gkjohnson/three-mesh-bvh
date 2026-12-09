@@ -149,7 +149,8 @@ function collapseNode( rootU16, rootU32, collapse, node, slots ) {
 
 /**
  * Returns the number of wide nodes the subtree of binary node "node" packs into and the number of
- * stack entries needed to traverse them, which is one per node above the child being traversed.
+ * stack entries needed to traverse them, which is one per node above the child being traversed with
+ * more than one child, since a node is pushed only when other children remain to traverse.
  *
  * @private
  * @param {ArrayBuffer} root - A single BVH root's packed node buffer.
@@ -172,18 +173,22 @@ export function getPackedSubtreeInfo( root, node = 0 ) {
 		nodeCount ++;
 
 		let stackDepth = 0;
+		let childCount = 0;
 		for ( let i = 0; i < 4; i ++ ) {
 
 			const child = slots[ i ];
-			if ( child !== - 1 && ! IS_LEAF( child * UINT32_PER_NODE * 2, rootU16 ) ) {
+			if ( child === - 1 ) continue;
 
-				stackDepth = Math.max( stackDepth, 1 + visit( child ) );
+			childCount ++;
+			if ( ! IS_LEAF( child * UINT32_PER_NODE * 2, rootU16 ) ) {
+
+				stackDepth = Math.max( stackDepth, visit( child ) );
 
 			}
 
 		}
 
-		return stackDepth;
+		return stackDepth + ( childCount > 1 ? 1 : 0 );
 
 	}
 
