@@ -1,6 +1,6 @@
 /** @import { StructTypeNode } from 'three/webgpu' */
 /** @import { BVHComputeData } from '../BVHComputeData.js' */
-import { DataUtils, Vector4 } from 'three';
+import { DataUtils, Vector3, Vector4 } from 'three';
 import { BYTES_PER_NODE, UINT32_PER_NODE, IS_LEAFNODE_FLAG } from '../../core/Constants.js';
 import { IS_LEAF, LEFT_NODE, RIGHT_NODE } from '../../core/utils/nodeBufferUtils.js';
 
@@ -12,7 +12,9 @@ export const GPU_UINT32_PER_NODE = GPU_BYTES_PER_NODE / 4;
 // scratch
 const _def = /* @__PURE__ */ new Vector4();
 const _vec = /* @__PURE__ */ new Vector4();
+const _position = /* @__PURE__ */ new Vector3();
 const _defArray = [ 0, 0, 0, 0 ];
+const _morphOffset = [ 0, 0, 0, 0 ];
 
 // writes the bounds of a source node into "target" at float offset "t32", turning the
 // [ Infinity, - Infinity ] bounds of an empty leaf into [ 1, - 1 ] so the GPU never enters it
@@ -408,6 +410,43 @@ export function getAttributeLayout( attributes ) {
 
 }
 
+// adds the mesh's weighted morph target offsets for vertex "index" to "target", as three's "Mesh.getVertexPosition"
+// does for positions
+// NOTE: three.js has no function for reading the morphed value of attributes other than the position. Use one if it's
+// added.
+function applyMorphTargets( mesh, morphAttributes, index, target ) {
+
+	const { morphTargetInfluences } = mesh;
+	const { morphTargetsRelative } = mesh.geometry;
+	_morphOffset.fill( 0 );
+	for ( let i = 0, l = morphAttributes.length; i < l; i ++ ) {
+
+		const influence = morphTargetInfluences[ i ];
+		if ( influence === 0 ) {
+
+			continue;
+
+		}
+
+		const morphAttribute = morphAttributes[ i ];
+		for ( let c = 0, cl = morphAttribute.itemSize; c < cl; c ++ ) {
+
+			// absolute morph targets store the morphed value rather than the offset
+			const value = morphAttribute.getComponent( index, c );
+			const morphOffset = morphTargetsRelative ? value : value - target.getComponent( c );
+			_morphOffset[ c ] += influence * morphOffset;
+
+		}
+
+	}
+
+	target.x += _morphOffset[ 0 ];
+	target.y += _morphOffset[ 1 ];
+	target.z += _morphOffset[ 2 ];
+	target.w += _morphOffset[ 3 ];
+
+}
+
 /**
  * Writes a BVH's per-vertex attributes into the shared attribute buffer at the offsets given by the
  * layout, filling missing attributes with their defaults and applying bone transforms for skinned meshes.
@@ -422,7 +461,8 @@ export function getAttributeLayout( attributes ) {
  */
 export function appendGeometryData( bvh, range, writeOffset, target, layout, bvhData ) {
 
-	// if "mesh" is present then it is assumed to be a SkinnedMeshBVH
+	// if "mesh" is present then it is assumed to be a SkinnedMeshBVH, whose positions are posed by the morph targets
+	// and bones, normals and tangents by the bones, and every attribute by its morph targets
 	const { geometry, mesh = null } = bvh;
 	const { vertexStart, vertexCount } = range;
 	const { members, stride } = layout;
@@ -432,12 +472,15 @@ export function appendGeometryData( bvh, range, writeOffset, target, layout, bvh
 		const attr = geometry.attributes[ name ];
 		bvhData.getDefaultAttributeValue( name, _def );
 
-		const isSkinned = mesh && ( name === 'position' || name === 'normal' || name === 'tangent' );
+		const isPosition = mesh && name === 'position';
+		const isBoneTransformed = mesh && mesh.isSkinnedMesh && ( name === 'normal' || name === 'tangent' );
+		const morphAttributes = mesh && mesh.morphTargetInfluences && ! isPosition ? geometry.morphAttributes[ name ] : null;
+		const isPosed = isPosition || isBoneTransformed || Boolean( morphAttributes );
 
 		// copy straight from the backing array since per-vertex accessors dominate update time on large
-		// scenes. Normalized, half float, skinned and packed values need the accessor path below to be converted.
+		// scenes. Normalized, half float, posed and packed values need the accessor path below to be converted.
 		const isPacked = structType !== type;
-		if ( attr && ! isSkinned && ! isPacked && ! attr.normalized && ! attr.isFloat16BufferAttribute ) {
+		if ( attr && ! isPosed && ! isPacked && ! attr.normalized && ! attr.isFloat16BufferAttribute ) {
 
 			const { itemSize } = attr;
 			const array = attr.isInterleavedBufferAttribute ? attr.data.array : attr.array;
@@ -485,9 +528,25 @@ export function appendGeometryData( bvh, range, writeOffset, target, layout, bvh
 
 				}
 
-				if ( isSkinned ) {
+				if ( isPosition ) {
 
-					mesh.applyBoneTransform( i + vertexStart, _vec );
+					// posed by the morph targets and bones, as the BVH bounds are
+					mesh.getVertexPosition( i + vertexStart, _position );
+					_vec.set( _position.x, _position.y, _position.z, _vec.w );
+
+				} else {
+
+					if ( morphAttributes ) {
+
+						applyMorphTargets( mesh, morphAttributes, i + vertexStart, _vec );
+
+					}
+
+					if ( isBoneTransformed ) {
+
+						mesh.applyBoneTransform( i + vertexStart, _vec );
+
+					}
 
 				}
 
