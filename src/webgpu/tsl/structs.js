@@ -21,12 +21,6 @@ export const bvhNodeStruct = new StructTypeNode( {
 }, 'BVHNode' );
 bvhNodeStruct.getLength = () => 16;
 
-// the bounds of the four children of a node per axis, each vector holding that axis of them all
-export const bvhChildBoundsStruct = new StructTypeNode( {
-	min: 'array<vec4f, 3>',
-	max: 'array<vec4f, 3>',
-}, 'BVHChildBounds' );
-
 // "indexOffset" and "attributesOffset" are where the object's geometry index and vertex attributes
 // start in the geometry buffer, in 32-bit words. Triangle and vertex indices are relative to them.
 export const objectRecordStruct = new StructTypeNode( {

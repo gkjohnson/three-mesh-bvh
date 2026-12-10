@@ -1,12 +1,18 @@
-/** @import { StructTypeNode } from 'three/webgpu' */
 /** @import { BVHComputeData } from '../BVHComputeData.js' */
 import { wgslTagCode, wgslTagFn } from '../nodes/WGSLTagFnNode.js';
-import { bvhNodeStruct, bvhNodeBoundsStruct, bvhChildBoundsStruct } from '../tsl/structs.js';
+import { StructTypeNode } from 'three/webgpu';
+import { bvhNodeStruct, bvhNodeBoundsStruct } from '../tsl/structs.js';
 import { BVH_STACK_DEPTH } from '../tsl/constants.js';
 import { NOT_INTERSECTED, STOP_TRAVERSAL } from '../../core/Constants.js';
 
 // the flag of a leaf child, which the kind of a child becomes in the top bits of its second word
 const LEAF_FLAG = 0x80000000;
+
+// the bounds of the four children of a node per axis, each vector holding that axis of them all
+const bvhChildBoundsStruct = new StructTypeNode( {
+	min: 'array<vec4f, 3>',
+	max: 'array<vec4f, 3>',
+}, 'BVHChildBounds' );
 
 // returns the bounds of the children of a node
 const childBounds = wgslTagFn/* wgsl */`
@@ -74,12 +80,12 @@ const getChild = wgslTagFn/* wgsl */`
  * @param {StructTypeNode} options.shapeStruct - TSL struct or definition describing the query shape.
  * @param {StructTypeNode|null} [options.resultStruct] - TSL struct for the accumulated result, or null.
  * @param {Function|null} [options.prefixFn] - function node that runs before the bvh traversal - useful for resetting or initializing necessary module variables.
- * @param {Function} [options.intersectsBoundsFn] - function node testing the shape against a BVH node's bounds.
+ * @param {Function} [options.intersectsBoundsFn] - function node testing the shape against a BVH node's bounds. Required
+ * unless `boundsDistanceFn` is given.
  * @param {Function|null} [options.boundsDistanceFn] - function node returning the distance from the shape to a BVH node's bounds, or
  * a negative value if they are not intersected. Replaces `intersectsBoundsFn` and traverses the nearest bounds first.
- * @param {Function|null} [options.nodeDistanceFn] - function node returning the `boundsDistanceFn` distances to the bounds of the four
- * children of a `BVHNode` as a `vec4f`, negative for an unused child. Replaces `boundsDistanceFn` where the tests can be vectorized
- * or made against the quantized bounds.
+ * @param {Function|null} [options.nodeDistanceFn] - internal fast path of the built-in queries that returns the `boundsDistanceFn`
+ * distances to the four children of a `BVHNode` as a `vec4f`, which is tied to the node layout and subject to change.
  * @param {Function} options.intersectRangeFn - function node testing a leaf triangle range, called with the shape,
  * the range's triangle offset and count, the "indexOffset" and "attributesOffset" of the geometry being traversed
  * to pass to `fns.getTriangleIndices` and `fns.getVertexPosition`, and the result.
@@ -113,6 +119,18 @@ export function getShapecastFn( bvhData, options ) {
 		transformResultFn = null,
 		resetShapeFn = null,
 	} = options;
+
+	if ( options.boundsOrderFn ) {
+
+		throw new Error( 'BVHComputeData: "boundsOrderFn" has been replaced by "boundsDistanceFn" since the four children of a node have no single split axis to order them by.' );
+
+	}
+
+	if ( ! intersectsBoundsFn && ! boundsDistanceFn && ! nodeDistanceFn ) {
+
+		throw new Error( 'BVHComputeData: "getShapecastFn" requires "intersectsBoundsFn" or "boundsDistanceFn".' );
+
+	}
 
 	// these are proxy nodes, so they can be referenced before the storage buffers exist
 	const { nodes, objects } = bvhData.storage;

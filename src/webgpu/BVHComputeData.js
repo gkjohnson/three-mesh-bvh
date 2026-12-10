@@ -242,12 +242,12 @@ export class BVHComputeData {
 	 * @param {StructTypeNode} options.shapeStruct - TSL struct or definition describing the query shape.
 	 * @param {StructTypeNode|null} [options.resultStruct] - TSL struct for the accumulated result, or null.
 	 * @param {Function|null} [options.prefixFn] - function node that runs before the bvh traversal - useful for resetting or initializing necessary module variables.
-	 * @param {Function} [options.intersectsBoundsFn] - function node testing the shape against a BVH node's bounds.
+	 * @param {Function} [options.intersectsBoundsFn] - function node testing the shape against a BVH node's bounds. Required
+	 * unless `boundsDistanceFn` is given.
 	 * @param {Function|null} [options.boundsDistanceFn] - function node returning the distance from the shape to a BVH node's bounds, or
 	 * a negative value if they are not intersected. Replaces `intersectsBoundsFn` and traverses the nearest bounds first.
-	 * @param {Function|null} [options.nodeDistanceFn] - function node returning the `boundsDistanceFn` distances to the bounds of the four
-	 * children of a `BVHNode` as a `vec4f`, negative for an unused child. Replaces `boundsDistanceFn` where the tests can be vectorized
-	 * or made against the quantized bounds.
+	 * @param {Function|null} [options.nodeDistanceFn] - internal fast path of the built-in queries that returns the `boundsDistanceFn`
+	 * distances to the four children of a `BVHNode` as a `vec4f`, which is tied to the node layout and subject to change.
 	 * @param {Function} options.intersectRangeFn - function node testing a leaf triangle range, called with the shape,
 	 * the range's triangle offset and count, the "indexOffset" and "attributesOffset" of the geometry being traversed
 	 * to pass to `fns.getTriangleIndices` and `fns.getVertexPosition`, and the result.
