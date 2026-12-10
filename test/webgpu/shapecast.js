@@ -1,4 +1,4 @@
-import { BoxGeometry, BufferAttribute, BufferGeometry, DataUtils, DoubleSide, Group, Matrix3, Mesh, OrthographicCamera, PerspectiveCamera, Ray, TorusKnotGeometry, Vector3 } from 'three';
+import { BoxGeometry, BufferAttribute, BufferGeometry, DataUtils, DoubleSide, Group, Matrix3, Matrix4, Mesh, OrthographicCamera, PerspectiveCamera, Ray, TorusKnotGeometry, Triangle, Vector3 } from 'three';
 import { WebGPURenderer, StorageBufferAttribute, StructTypeNode } from 'three/webgpu';
 import { storage, uint, uniform } from 'three/tsl';
 import { MeshBVH, NOT_INTERSECTED, INTERSECTED, STOP_TRAVERSAL } from '../../src/index.js';
@@ -410,6 +410,91 @@ async function init() {
 		const after = await run();
 		sceneData.dispose();
 		return { before, after };
+
+	};
+
+	// Random points against overlapping meshes that are rotated, scaled, mirrored and sheared. Returns
+	// how many closest point distances disagree with a search of every triangle on the CPU.
+	window.testScenePoints = async inlineTriangles => {
+
+		const count = 256;
+		const knot = new TorusKnotGeometry( 1, 0.35, 48, 8 );
+		const group = new Group();
+		for ( let i = 0; i < 8; i ++ ) {
+
+			const mesh = new Mesh( knot );
+			mesh.position.set( i % 3 - 1, Math.floor( i / 3 ) - 0.5, 0 ).multiplyScalar( 1.5 );
+			mesh.scale.set( i % 2 ? - 0.7 : 1.2, 0.5 + i % 3, 1.3 );
+			mesh.rotation.set( i * 0.17, i * 0.31, 0.2 );
+			mesh.updateMatrix();
+			if ( i >= 6 ) {
+
+				// a light and a strong shear
+				const shear = i === 6 ? 0.3 : 3;
+				mesh.matrixAutoUpdate = false;
+				mesh.matrix.multiply( new Matrix4().makeShear( shear, 0, 0, shear, 0, 0 ) );
+
+			}
+
+			group.add( mesh );
+
+		}
+
+		group.updateMatrixWorld( true );
+
+		let seed = 1;
+		const random = () => ( seed = ( Math.imul( seed, 1664525 ) + 1013904223 ) >>> 0 ) / 4294967296 - 0.5;
+		const points = new Float32Array( count * 4 );
+		for ( let i = 0; i < count; i ++ ) points.set( [ random() * 8, random() * 8, random() * 8, 0 ], i * 4 );
+
+		const sceneData = new BVHComputeData( group, { inlineTriangles } );
+		await sceneData.update();
+
+		const input = storage( new StorageBufferAttribute( points, 4 ), 'vec4' ).toReadOnly();
+		const bits = await readCompute( output => wgslTagFn`
+			fn scenePoints() -> void {
+				for ( var i = 0u; i < ${ count }u; i ++ ) {
+					let point = ${ input }[ i ].xyz;
+					var result: ${ pointQueryResultStruct };
+					let found = ${ sceneData.fns.closestPointToPoint }( point, &result );
+					let dist = distance( point, result.closestPoint );
+					let isConsistent = found && abs( dist * dist - result.distanceSq ) <= 1e-3 * result.distanceSq;
+					${ output }[ i ] = bitcast<u32>( select( -1.0, dist, isConsistent ) );
+				}
+			}
+		`(), count );
+		sceneData.dispose();
+
+		const dists = new Float32Array( new Uint32Array( bits ).buffer );
+		const position = knot.attributes.position;
+		const triangle = new Triangle();
+		const point = new Vector3();
+		const target = new Vector3();
+		let mismatches = 0;
+		for ( let i = 0; i < count; i ++ ) {
+
+			point.fromArray( points, i * 4 );
+
+			let expected = Infinity;
+			group.children.forEach( mesh => {
+
+				for ( let t = 0; t < knot.index.count; t += 3 ) {
+
+					triangle.setFromAttributeAndIndices( position, knot.index.getX( t ), knot.index.getX( t + 1 ), knot.index.getX( t + 2 ) );
+					triangle.a.applyMatrix4( mesh.matrixWorld );
+					triangle.b.applyMatrix4( mesh.matrixWorld );
+					triangle.c.applyMatrix4( mesh.matrixWorld );
+					expected = Math.min( expected, triangle.closestPointToPoint( point, target ).distanceTo( point ) );
+
+				}
+
+			} );
+
+			mismatches += ! ( Math.abs( dists[ i ] - expected ) <= 1e-3 );
+
+		}
+
+		return { count, mismatches };
 
 	};
 

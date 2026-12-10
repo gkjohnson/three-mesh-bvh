@@ -115,6 +115,15 @@ describe.skipIf( ! process.env.BVH_WEBGPU_TESTS )( 'WebGPU shapecast', () => {
 
 	} );
 
+	it( 'matches the CPU closest point to rotated, scaled, mirrored and sheared meshes', async () => {
+
+		const { count, mismatches } = await page.evaluate( () => window.testScenePoints( false ) );
+		expect( count ).toBeGreaterThan( 0 );
+		expect( mismatches ).toBe( 0 );
+		expect( errors ).toEqual( [] );
+
+	} );
+
 	it( 'finds the same hits with boundsDistanceFn as with intersectsBoundsFn, testing fewer bounds.', async () => {
 
 		const { distance, intersects } = await page.evaluate( () => window.testBoundsDistance() );
