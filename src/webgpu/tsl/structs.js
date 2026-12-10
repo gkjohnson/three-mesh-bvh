@@ -1,4 +1,5 @@
 import { StructTypeNode } from 'three/webgpu';
+import { GPU_BYTES_PER_NODE } from '../utils/packBVHBufferUtils.js';
 
 export const bvhNodeBoundsStruct = new StructTypeNode( {
 	min: 'array<f32, 3>',
@@ -7,11 +8,13 @@ export const bvhNodeBoundsStruct = new StructTypeNode( {
 bvhNodeBoundsStruct.getLength = () => 6;
 
 // A node is four wide and stores the bounds of its children, so they are tested where the node is
-// fetched, quantized to 8 bits per axis: a child spans "origin + bounds * 2 ^ exponent". "bounds"
-// holds one side of the four children per word, the minimums on x, y and z and then the maximums,
-// and an unused child has a minimum above its maximum. "exponents" holds the biased exponent of each
-// axis. A child is 16 bits of "childHigh" above a word of "childLow": 2 bits of kind, then its node
-// index, its first triangle and triangle count, or its BLAS entry node and object index.
+// fetched, as in "Efficient Incoherent Ray Traversal on GPUs Through Compressed Wide BVHs" by Ylitie
+// et al. The bounds are quantized to 8 bits per axis: a child spans "origin + bounds * 2 ^ exponent",
+// where "origin" is the minimum of the bounds of the children and "exponents" holds the biased
+// exponent of each axis. "bounds" holds one side of the four children per word, the minimums on x, y
+// and z and then the maximums, and an unused child has a minimum above its maximum. A child is 16
+// bits of "childHigh" above a word of "childLow": 2 bits of kind, then its node index, its first
+// triangle and triangle count, or its BLAS entry node and object index.
 export const bvhNodeStruct = new StructTypeNode( {
 	origin: 'vec3f',
 	exponents: 'uint',
@@ -19,7 +22,7 @@ export const bvhNodeStruct = new StructTypeNode( {
 	childLow: 'array<u32, 4>',
 	childHigh: 'array<u32, 2>',
 }, 'BVHNode' );
-bvhNodeStruct.getLength = () => 16;
+bvhNodeStruct.getLength = () => GPU_BYTES_PER_NODE / 4;
 
 // "indexOffset" and "attributesOffset" are where the object's geometry index and vertex attributes
 // start in the geometry buffer, in 32-bit words. Triangle and vertex indices are relative to them.

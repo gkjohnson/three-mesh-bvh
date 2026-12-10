@@ -1,12 +1,13 @@
 import { wgslTagFn } from '../nodes/WGSLTagFnNode.js';
 import { rayStruct, bvhNodeStruct } from '../tsl/structs.js';
 
+export const FLT_MAX = 3.402823e38;
+
 // Returns the distance along the ray to the bounds of each child of a node, or -1 where the ray
 // misses them. The ray is tested against the quantized bounds without unpacking them to floats first.
 export const rayNodeDistance = wgslTagFn/* wgsl */`
 	fn bvh_rayNodeDistance( ray: ${ rayStruct }, node: ${ bvhNodeStruct } ) -> vec4f {
 
-		const FLT_MAX = 3.402823e38;
 		const SHIFTS = vec4u( 0u, 8u, 16u, 24u );
 
 		// the distance to a quantized plane "q" on an axis is "q * rate + offset"
@@ -25,7 +26,7 @@ export const rayNodeDistance = wgslTagFn/* wgsl */`
 		let unused = ( ( vec4u( node.bounds[ 0 ] ) >> SHIFTS ) & vec4u( 0xffu ) ) > ( ( vec4u( node.bounds[ 3 ] ) >> SHIFTS ) & vec4u( 0xffu ) );
 
 		var t0 = vec4f( 0.0 );
-		var t1 = vec4f( FLT_MAX );
+		var t1 = vec4f( ${ FLT_MAX } );
 		for ( var i = 0; i < 3; i ++ ) {
 
 			let quantizedMin = vec4f( ( vec4u( node.bounds[ i ] ) >> SHIFTS ) & vec4u( 0xffu ) );
@@ -35,7 +36,7 @@ export const rayNodeDistance = wgslTagFn/* wgsl */`
 				// Avoid 0 * infinity: a parallel axis never limits the slab interval and misses
 				// the bounds the ray origin is outside of.
 				let origin = vec4f( ( ray.origin[ i ] - node.origin[ i ] ) / scale[ i ] );
-				t0 = select( t0, vec4f( FLT_MAX ), ( origin < quantizedMin ) | ( origin > quantizedMax ) );
+				t0 = select( t0, vec4f( ${ FLT_MAX } ), ( origin < quantizedMin ) | ( origin > quantizedMax ) );
 
 			} else {
 

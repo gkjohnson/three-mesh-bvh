@@ -3,7 +3,7 @@ import { float } from 'three/tsl';
 import { wgslTagFn } from '../nodes/WGSLTagFnNode.js';
 import { rayStruct, rayIntersectionResultStruct, bvhNodeStruct } from '../tsl/structs.js';
 import { intersectRayTriangle } from '../tsl/fns.js';
-import { rayNodeDistance } from './rayShapecastUtils.js';
+import { rayNodeDistance, FLT_MAX } from './rayShapecastUtils.js';
 
 /**
  * Builds the `raycastFirstHit` shapecast function: traverses the BVH front to back and returns the
@@ -27,10 +27,10 @@ export function getRaycastFirstHitFn( bvhData ) {
 		resultStruct: rayIntersectionResultStruct,
 
 		nodeDistanceFn: wgslTagFn/* wgsl */`
-			fn rayNodeDistance( ray: ${ rayStruct }, node: ${ bvhNodeStruct }, result: ptr<function, ${ rayIntersectionResultStruct }> ) -> vec4f {
+			fn rayNodeDistanceFirstHit( ray: ${ rayStruct }, node: ${ bvhNodeStruct }, result: ptr<function, ${ rayIntersectionResultStruct }> ) -> vec4f {
 
 				// skip the bounds beyond the end of the ray or the closest hit so far
-				var limit = select( 3.402823e38, ray.maxDist, ray.maxDist > 0.0 );
+				var limit = select( ${ FLT_MAX }, ray.maxDist, ray.maxDist > 0.0 );
 				if ( result.didHit ) {
 
 					limit = min( limit, result.dist );

@@ -18,7 +18,7 @@ import {
 	Vector3,
 	Vector4,
 } from 'three';
-import { appendGeometryData, getAttributeLayout, getPackedSubtreeInfo } from '../src/webgpu/utils/packBVHBufferUtils.js';
+import { appendGeometryData, getAttributeLayout, getPackedSubtreeInfo, GPU_BYTES_PER_NODE } from '../src/webgpu/utils/packBVHBufferUtils.js';
 import { CENTER, computeBatchedBoundsTree, MeshBVH, ObjectBVH } from '../src/index.js';
 import { runTestMatrix } from './utils.js';
 
@@ -365,8 +365,7 @@ describe.skipIf( ! IS_REVISION_185 )( 'BVHComputeData', () => {
 		const data = new BVHComputeData( new Mesh( geometry ) );
 		await data.update();
 
-		// A node is the origin and exponents of its quantized bounds, a word per side of the bounds
-		// of its four children, then a low word and 16 high bits per child.
+		// the node layout is described at "bvhNodeStruct"
 		const { buffer } = data.storage.nodes.value.array;
 		const f32 = new Float32Array( buffer );
 		const u32 = new Uint32Array( buffer );
@@ -379,7 +378,7 @@ describe.skipIf( ! IS_REVISION_185 )( 'BVHComputeData', () => {
 		// returns the bounds of the triangles under the node
 		const visit = ( node, isTLAS ) => {
 
-			const n = node * 16;
+			const n = node * GPU_BYTES_PER_NODE / 4;
 			const nodeBox = new Box3();
 			nodeCount ++;
 			for ( let i = 0; i < 4; i ++ ) {
@@ -440,7 +439,7 @@ describe.skipIf( ! IS_REVISION_185 )( 'BVHComputeData', () => {
 		visit( 0, true );
 		expect( covered.every( c => c === 1 ) ).toBe( true );
 		expect( contained ).toBe( true );
-		expect( nodeCount ).toBe( buffer.byteLength / 64 );
+		expect( nodeCount ).toBe( buffer.byteLength / GPU_BYTES_PER_NODE );
 		expect( childCount / nodeCount ).toBeGreaterThan( 3.3 );
 
 	} );

@@ -4,13 +4,7 @@ import { DataUtils, Vector3, Vector4 } from 'three';
 import { BYTES_PER_NODE, UINT32_PER_NODE } from '../../core/Constants.js';
 import { IS_LEAF } from '../../core/utils/nodeBufferUtils.js';
 
-// The GPU node is four wide and 64 bytes: the minimum of the bounds of its children, a word with
-// the exponent of the quantization step of each axis, then the bounds of each child quantized to 8
-// bits per axis relative to them, as in "Efficient Incoherent Ray Traversal on GPUs Through
-// Compressed Wide BVHs" by Ylitie et al. A word holds one side of the four children: the minimums on
-// x, y and z, then the maximums. An unused child has a minimum above its maximum.
-// The children follow as four low words and four 16 bit high words. A child is 2 bits of kind, then
-// its node index, its first triangle and triangle count, or its BLAS entry node and object index.
+// the layout of the GPU node is described at "bvhNodeStruct"
 export const GPU_BYTES_PER_NODE = 64;
 const GPU_UINT32_PER_NODE = GPU_BYTES_PER_NODE / 4;
 const EXPONENTS_OFFSET = 3;
@@ -36,8 +30,9 @@ const _child = { kind: 0, index: 0, data: 0 };
 // Returns how the binary tree of a root collapses into wide nodes with the lowest surface area
 // heuristic cost, which is the total surface area of the wide nodes, following "Efficient
 // Incoherent Ray Traversal on GPUs Through Compressed Wide BVHs" by Ylitie et al. Entry
-// "4 * node + k - 1" is how many of the "k" child slots given to a node go to its left child, with
-// the rest going to its right child, or 0 if the node takes one slot as a wide node of its own.
+// "4 * node + slotCount - 1" is how many of the "slotCount" child slots given to a node go to its
+// left child, with the rest going to its right child, or 0 if the node takes one slot as a wide node
+// of its own.
 // Entry "4 * node" is the split of the four slots of the node as a wide node.
 const _collapseCache = /* @__PURE__ */ new WeakMap();
 function getCollapse( root ) {
@@ -63,20 +58,20 @@ function getCollapse( root ) {
 		const n32 = node * UINT32_PER_NODE;
 		if ( IS_LEAF( n32 * 2, rootU16 ) ) continue;
 
-		// the cost of giving the children of the node "k" slots between them
-		const n4 = 4 * node;
-		const l4 = 4 * ( node + 1 );
-		const r4 = 4 * ( node + rootU32[ n32 + 6 ] );
-		for ( let k = 2; k <= 4; k ++ ) {
+		// the cost of giving the children of the node "slotCount" slots between them
+		const nodeEntry = 4 * node;
+		const leftEntry = 4 * ( node + 1 );
+		const rightEntry = 4 * ( node + rootU32[ n32 + 6 ] );
+		for ( let slotCount = 2; slotCount <= 4; slotCount ++ ) {
 
-			cost[ n4 + k - 1 ] = Infinity;
-			for ( let i = 1; i < k; i ++ ) {
+			cost[ nodeEntry + slotCount - 1 ] = Infinity;
+			for ( let leftSlots = 1; leftSlots < slotCount; leftSlots ++ ) {
 
-				const c = cost[ l4 + i - 1 ] + cost[ r4 + k - i - 1 ];
-				if ( c < cost[ n4 + k - 1 ] ) {
+				const splitCost = cost[ leftEntry + leftSlots - 1 ] + cost[ rightEntry + slotCount - leftSlots - 1 ];
+				if ( splitCost < cost[ nodeEntry + slotCount - 1 ] ) {
 
-					cost[ n4 + k - 1 ] = c;
-					collapse[ n4 + k - 1 ] = i;
+					cost[ nodeEntry + slotCount - 1 ] = splitCost;
+					collapse[ nodeEntry + slotCount - 1 ] = leftSlots;
 
 				}
 
@@ -88,16 +83,16 @@ function getCollapse( root ) {
 		const dx = rootF32[ n32 + 3 ] - rootF32[ n32 ];
 		const dy = rootF32[ n32 + 4 ] - rootF32[ n32 + 1 ];
 		const dz = rootF32[ n32 + 5 ] - rootF32[ n32 + 2 ];
-		cost[ n4 ] = dx * dy + dy * dz + dz * dx + cost[ n4 + 3 ];
-		collapse[ n4 ] = collapse[ n4 + 3 ];
+		cost[ nodeEntry ] = dx * dy + dy * dz + dz * dx + cost[ nodeEntry + 3 ];
+		collapse[ nodeEntry ] = collapse[ nodeEntry + 3 ];
 
 		// use fewer of the slots where that costs less
-		for ( let k = 2; k <= 4; k ++ ) {
+		for ( let slotCount = 2; slotCount <= 4; slotCount ++ ) {
 
-			if ( cost[ n4 + k - 2 ] <= cost[ n4 + k - 1 ] ) {
+			if ( cost[ nodeEntry + slotCount - 2 ] <= cost[ nodeEntry + slotCount - 1 ] ) {
 
-				cost[ n4 + k - 1 ] = cost[ n4 + k - 2 ];
-				collapse[ n4 + k - 1 ] = k === 2 ? 0 : collapse[ n4 + k - 2 ];
+				cost[ nodeEntry + slotCount - 1 ] = cost[ nodeEntry + slotCount - 2 ];
+				collapse[ nodeEntry + slotCount - 1 ] = slotCount === 2 ? 0 : collapse[ nodeEntry + slotCount - 2 ];
 
 			}
 
@@ -126,7 +121,7 @@ function collapseNode( rootU16, rootU32, collapse, node, slots ) {
 
 	}
 
-	function fill( node, k, leftSlots ) {
+	function fill( node, slotCount, leftSlots ) {
 
 		if ( leftSlots === 0 ) {
 
@@ -138,7 +133,7 @@ function collapseNode( rootU16, rootU32, collapse, node, slots ) {
 		for ( let i = 0; i < 2; i ++ ) {
 
 			const child = i === 0 ? node + 1 : node + rootU32[ node * UINT32_PER_NODE + 6 ];
-			const childSlots = i === 0 ? leftSlots : k - leftSlots;
+			const childSlots = i === 0 ? leftSlots : slotCount - leftSlots;
 			const isSlot = childSlots === 1 || IS_LEAF( child * UINT32_PER_NODE * 2, rootU16 );
 			fill( child, childSlots, isSlot ? 0 : collapse[ 4 * child + childSlots - 1 ] );
 

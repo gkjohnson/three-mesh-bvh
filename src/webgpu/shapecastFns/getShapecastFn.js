@@ -169,7 +169,6 @@ export function getShapecastFn( bvhData, options ) {
 
 	// The distance to the bounds of each child of a node, negative where they are not intersected
 	// and for the unused children. "nodeDistanceFn" reads the quantized bounds itself.
-	// prefixed so the names cannot shadow the callbacks
 	let boundsSnippet = '';
 	let distSnippet;
 	if ( nodeDistanceFn ) {
@@ -178,16 +177,16 @@ export function getShapecastFn( bvhData, options ) {
 
 	} else {
 
-		const [ d0, d1, d2, d3 ] = [ 0, 1, 2, 3 ].map( i => boundsDistanceFn ?
+		const childDistance = i => boundsDistanceFn ?
 			wgslTagCode/* wgsl */`${ boundsDistanceFn }( localShape, ${ childBox }( bvh_bounds, ${ i } ), ${ resultArg } )` :
-			wgslTagCode/* wgsl */`f32( ${ intersectsBoundsFn }( localShape, ${ childBox }( bvh_bounds, ${ i } ), ${ resultArg } ) != 0u ) - 1.0`
-		);
+			wgslTagCode/* wgsl */`f32( ${ intersectsBoundsFn }( localShape, ${ childBox }( bvh_bounds, ${ i } ), ${ resultArg } ) != 0u ) - 1.0`;
 
+		// the variables are prefixed so a callback cannot have the same name
 		boundsSnippet = wgslTagCode/* wgsl */`
 			let bvh_bounds = ${ childBounds }( node );
 			let bvh_used = bvh_bounds.min[ 0 ] <= bvh_bounds.max[ 0 ];
 		`;
-		distSnippet = wgslTagCode/* wgsl */`select( vec4f( - 1.0 ), vec4f( ${ d0 }, ${ d1 }, ${ d2 }, ${ d3 } ), bvh_used )`;
+		distSnippet = wgslTagCode/* wgsl */`select( vec4f( - 1.0 ), vec4f( ${ childDistance( 0 ) }, ${ childDistance( 1 ) }, ${ childDistance( 2 ) }, ${ childDistance( 3 ) } ), bvh_used )`;
 
 	}
 
@@ -234,10 +233,10 @@ export function getShapecastFn( bvhData, options ) {
 					// its key. The children that are not intersected sort last.
 					const SKIP = 0xffffffffu;
 					let keys = select( vec4u( SKIP ), ( bitcast<vec4u>( dist ) & vec4u( 0xfffffffcu ) ) | vec4u( 0u, 1u, 2u, 3u ), dist >= vec4f( 0.0 ) );
-					let lo = min( keys.xz, keys.yw );
-					let hi = max( keys.xz, keys.yw );
-					let mid = vec2u( max( lo.x, lo.y ), min( hi.x, hi.y ) );
-					let sorted = vec4u( min( lo.x, lo.y ), min( mid.x, mid.y ), max( mid.x, mid.y ), max( hi.x, hi.y ) );
+					let nearer = min( keys.xz, keys.yw );
+					let farther = max( keys.xz, keys.yw );
+					let middle = vec2u( max( nearer.x, nearer.y ), min( farther.x, farther.y ) );
+					let sorted = vec4u( min( nearer.x, nearer.y ), min( middle.x, middle.y ), max( middle.x, middle.y ), max( farther.x, farther.y ) );
 
 					// traverse the nearest child next and leave the others on the stack
 					let count = dot( vec4u( sorted != vec4u( SKIP ) ), vec4u( 1u ) );
