@@ -1,8 +1,9 @@
-import { BoxGeometry, BufferAttribute, DataUtils, DoubleSide, Group, Mesh, OrthographicCamera, PerspectiveCamera, Ray, TorusKnotGeometry, Vector3 } from 'three';
+import { BoxGeometry, BufferAttribute, BufferGeometry, DataUtils, DoubleSide, Group, Mesh, OrthographicCamera, PerspectiveCamera, Ray, TorusKnotGeometry, Vector3 } from 'three';
 import { WebGPURenderer, StorageBufferAttribute, StructTypeNode } from 'three/webgpu';
 import { storage, uint, uniform } from 'three/tsl';
 import { MeshBVH, NOT_INTERSECTED, INTERSECTED, STOP_TRAVERSAL } from '../../src/index.js';
-import { BVHComputeData, ndcToCameraRay, wgslTagFn, rayStruct, rayIntersectionResultStruct, pointQueryResultStruct, bvhNodeBoundsStruct } from '../../src/webgpu/index.js';
+import { BVHComputeData, ndcToCameraRay, wgslTagFn, rayStruct, rayIntersectionResultStruct, pointQueryResultStruct, bvhNodeBoundsStruct, bvhNodeStruct } from '../../src/webgpu/index.js';
+import { rayNodeDistance } from '../../src/webgpu/shapecastFns/rayShapecastUtils.js';
 
 async function init() {
 
@@ -148,6 +149,49 @@ async function init() {
 			}
 		`(), 5 );
 		bigData.dispose();
+		return result;
+
+	};
+
+	// A ray from far away through a mesh that is a single point, so every quantized plane of its node
+	// is at the same distance along the ray to f32 precision. Returns the number of nodes and leaves
+	// traversed.
+	window.testTinyNodeRay = async () => {
+
+		const point = new BufferGeometry();
+		point.setAttribute( 'position', new BufferAttribute( new Float32Array( [ 1, 2, 3, 1, 2, 3, 1, 2, 3 ] ), 3 ) );
+		const pointData = new BVHComputeData( new Mesh( point ) );
+		await pointData.update();
+
+		const resultStruct = new StructTypeNode( { nodes: 'uint', leaves: 'uint' }, 'TinyNodeResult' );
+		const query = pointData.getShapecastFn( {
+			shapeStruct: rayStruct,
+			resultStruct,
+			nodeDistanceFn: wgslTagFn`
+				fn tinyNodeDistance( ray: ${ rayStruct }, node: ${ bvhNodeStruct }, result: ptr<function, ${ resultStruct }> ) -> vec4f {
+					result.nodes += 1u;
+					return ${ rayNodeDistance }( ray, node );
+				}
+			`,
+			intersectRangeFn: wgslTagFn`
+				fn tinyNodeRange( ray: ${ rayStruct }, offset: u32, count: u32, indexOffset: u32, attributesOffset: u32, result: ptr<function, ${ resultStruct }> ) -> bool {
+					result.leaves += 1u;
+					return false;
+				}
+			`,
+		} );
+		const result = await readCompute( output => wgslTagFn`
+			fn tinyNodeRay() -> void {
+				var ray: ${ rayStruct };
+				ray.origin = vec3f( 1.0, 2.0, 3.0 ) - vec3f( 4096.0 );
+				ray.direction = normalize( vec3f( 1.0 ) );
+				var result: ${ resultStruct };
+				${ query }( ray, &result );
+				${ output }[ 0 ] = result.nodes;
+				${ output }[ 1 ] = result.leaves;
+			}
+		`(), 2 );
+		pointData.dispose();
 		return result;
 
 	};

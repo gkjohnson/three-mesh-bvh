@@ -20,6 +20,10 @@ export const rayNodeDistance = wgslTagFn/* wgsl */`
 		let rate = scale * invDir;
 		let offset = ( node.origin - ray.origin ) * invDir;
 
+		// An unused child has its minimum above its maximum. It is rejected here since its planes
+		// can be at the same distance where the node is small for the precision of that distance.
+		let unused = ( ( vec4u( node.bounds[ 0 ] ) >> SHIFTS ) & vec4u( 0xffu ) ) > ( ( vec4u( node.bounds[ 3 ] ) >> SHIFTS ) & vec4u( 0xffu ) );
+
 		var t0 = vec4f( 0.0 );
 		var t1 = vec4f( FLT_MAX );
 		for ( var i = 0; i < 3; i ++ ) {
@@ -35,8 +39,7 @@ export const rayNodeDistance = wgslTagFn/* wgsl */`
 
 			} else {
 
-				// The ray enters through the side facing it. An unused child has its minimum above
-				// its maximum and so is exited before it is entered.
+				// the ray enters through the side facing it
 				let isNegative = ray.direction[ i ] < 0.0;
 				t0 = max( t0, select( quantizedMin, quantizedMax, isNegative ) * rate[ i ] + offset[ i ] );
 				t1 = min( t1, select( quantizedMax, quantizedMin, isNegative ) * rate[ i ] + offset[ i ] );
@@ -45,7 +48,7 @@ export const rayNodeDistance = wgslTagFn/* wgsl */`
 
 		}
 
-		return select( t0, vec4f( - 1.0 ), t1 < t0 );
+		return select( t0, vec4f( - 1.0 ), ( t1 < t0 ) | unused );
 
 	}
 `;

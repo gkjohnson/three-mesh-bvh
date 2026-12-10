@@ -102,6 +102,15 @@ describe.skipIf( ! process.env.BVH_WEBGPU_TESTS )( 'WebGPU shapecast', () => {
 
 	} );
 
+	it( 'does not traverse the unused children of a node too small for the precision of the ray distance.', async () => {
+
+		// the root of the TLAS and of the mesh, and its one leaf
+		const result = await page.evaluate( () => window.testTinyNodeRay() );
+		expect( result ).toEqual( [ 2, 1 ] );
+		expect( errors ).toEqual( [] );
+
+	} );
+
 	it( 'matches CPU raycasts against overlapping meshes, before and after their transforms update', async () => {
 
 		const { before, after } = await page.evaluate( () => window.testSceneRays() );
