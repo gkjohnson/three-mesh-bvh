@@ -1,6 +1,6 @@
 /** @import { BVHComputeData } from '../BVHComputeData.js' */
-import { mat4, vec3 } from 'three/tsl';
-import { wgslTagFn } from '../nodes/WGSLTagFnNode.js';
+import { float, mat4, uint, vec3 } from 'three/tsl';
+import { wgslTagCode, wgslTagFn } from '../nodes/WGSLTagFnNode.js';
 import { bvhNodeStruct, pointQueryResultStruct } from '../tsl/structs.js';
 import { closestPointToTriangle } from '../tsl/fns.js';
 import { FLT_MAX } from './rayShapecastUtils.js';
@@ -25,6 +25,31 @@ export function getClosestPointToPointFn( bvhData ) {
 	const scratchToWorldMat = mat4().toVar( 'bvh_toWorldMat' );
 	const worldPoint = vec3().toVar( 'bvh_cppPoint' );
 	const metric = vec3().toVar( 'bvh_cppMetric' );
+
+	// The squared distance to the closest point so far, its triangle and its object. A closer triangle
+	// writes these alone and the result is derived from them once the traversal is complete.
+	const closest = float().toVar( 'bvh_cppDistanceSq' );
+	const closestTriangle = uint().toVar( 'bvh_cppTriangle' );
+	const closestObject = uint().toVar( 'bvh_cppObject' );
+
+	// declares the vertices "a", "b" and "c" of triangle "ti" in world space and the barycoord of the
+	// point of it closest to "point"
+	const closestPointSnippet = wgslTagCode/* wgsl */`
+		${ bvhData.inlineTriangles ? wgslTagCode/* wgsl */`
+		let base = indexOffset + ti * 3u;
+		let edge1 = bitcast<vec3f>( ${ bvhData.storage.triangles }[ base ].xyz );
+		let edge2 = bitcast<vec3f>( ${ bvhData.storage.triangles }[ base + 1u ].xyz );
+		let a = ( toWorld * vec4f( bitcast<vec3f>( ${ bvhData.storage.triangles }[ base + 2u ].xyz ), 1.0 ) ).xyz;
+		let b = a + ( toWorld * vec4f( edge1, 0.0 ) ).xyz;
+		let c = a + ( toWorld * vec4f( edge2, 0.0 ) ).xyz;
+		` : wgslTagCode/* wgsl */`
+		let indices = ${ getTriangleIndices }( ti, indexOffset );
+		let a = ( toWorld * vec4f( ${ getVertexPosition }( indices.x, attributesOffset ), 1.0 ) ).xyz;
+		let b = ( toWorld * vec4f( ${ getVertexPosition }( indices.y, attributesOffset ), 1.0 ) ).xyz;
+		let c = ( toWorld * vec4f( ${ getVertexPosition }( indices.z, attributesOffset ), 1.0 ) ).xyz;
+		` }
+		let barycoord = ${ closestPointToTriangle }( point, a, b, c );
+	`;
 
 	const traversal = bvhData.getShapecastFn( {
 		name: 'bvh_ClosestPointToPointTraversal',
@@ -55,8 +80,7 @@ export function getClosestPointToPointFn( bvhData ) {
 				let distanceSq = axisWeights.x * dx * dx + axisWeights.y * dy * dy + axisWeights.z * dz * dz;
 
 				// skip the unused children and the bounds farther than the closest point so far
-				let limit = select( ${ FLT_MAX }, result.distanceSq, result.found );
-				return select( distanceSq, vec4f( - 1.0 ), ( minX > maxX ) | ( distanceSq >= vec4f( limit ) ) );
+				return select( distanceSq, vec4f( - 1.0 ), ( minX > maxX ) | ( distanceSq >= vec4f( ${ closest } ) ) );
 
 			}
 		`,
@@ -69,31 +93,15 @@ export function getClosestPointToPointFn( bvhData ) {
 
 				// the triangles are tested in world space, so against the point of the query rather than "shape"
 				let point = ${ worldPoint };
-				for ( var i = offset; i < offset + count; i ++ ) {
+				for ( var ti = offset; ti < offset + count; ti ++ ) {
 
-					// transform the triangle to world space
-					let indices = ${ getTriangleIndices }( i, indexOffset );
-					let a = ( toWorld * vec4f( ${ getVertexPosition }( indices.x, attributesOffset ), 1.0 ) ).xyz;
-					let b = ( toWorld * vec4f( ${ getVertexPosition }( indices.y, attributesOffset ), 1.0 ) ).xyz;
-					let c = ( toWorld * vec4f( ${ getVertexPosition }( indices.z, attributesOffset ), 1.0 ) ).xyz;
-
-					let barycoord = ${ closestPointToTriangle }( point, a, b, c );
-					let closestPoint = barycoord.x * a + barycoord.y * b + barycoord.z * c;
-					let delta = point - closestPoint;
+					${ closestPointSnippet }
+					let delta = point - ( barycoord.x * a + barycoord.y * b + barycoord.z * c );
 					let distSq = dot( delta, delta );
+					if ( distSq < ${ closest } ) {
 
-					// copy the content over
-					if ( ! result.found || distSq < result.distanceSq ) {
-
-						let normal = normalize( cross( a - b, b - c ) );
-
-						result.closestPoint = closestPoint;
-						result.barycoord = barycoord;
-						result.distanceSq = distSq;
-						result.faceNormal = normal;
-						result.side = sign( dot( normal, delta ) );
-						result.faceIndices = vec4u( indices, i );
-						result.found = true;
+						${ closest } = distSq;
+						${ closestTriangle } = ti;
 						didHit = true;
 
 					}
@@ -155,7 +163,7 @@ export function getClosestPointToPointFn( bvhData ) {
 		transformResultFn: wgslTagFn/* wgsl */`
 			fn cppTransformResult( result: ptr<function, ${ pointQueryResultStruct }>, objectIndex: u32 ) -> void {
 
-				result.objectIndex = objectIndex;
+				${ closestObject } = objectIndex;
 
 			}
 		`,
@@ -166,7 +174,32 @@ export function getClosestPointToPointFn( bvhData ) {
 
 			${ worldPoint } = point;
 			${ metric } = vec3f( 1.0 );
-			return ${ traversal }( point, result );
+			${ closest } = select( ${ FLT_MAX }, result.distanceSq, result.found );
+			if ( ! ${ traversal }( point, result ) ) {
+
+				return false;
+
+			}
+
+			// derive the result from the closest triangle, once the traversal is complete
+			let objectIndex = ${ closestObject };
+			let toWorld = ${ objects }[ objectIndex ].matrixWorld;
+			let indexOffset = ${ objects }[ objectIndex ].indexOffset;
+			let attributesOffset = ${ objects }[ objectIndex ].attributesOffset;
+			let ti = ${ closestTriangle };
+			${ closestPointSnippet }
+			let closestPoint = barycoord.x * a + barycoord.y * b + barycoord.z * c;
+			let delta = point - closestPoint;
+			let normal = normalize( cross( a - b, b - c ) );
+			result.closestPoint = closestPoint;
+			result.barycoord = barycoord;
+			result.distanceSq = dot( delta, delta );
+			result.faceNormal = normal;
+			result.side = sign( dot( normal, delta ) );
+			result.faceIndices = vec4u( ${ getTriangleIndices }( ti, indexOffset ), ti );
+			result.objectIndex = objectIndex;
+			result.found = true;
+			return true;
 
 		}
 	`;

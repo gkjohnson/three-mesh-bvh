@@ -115,9 +115,9 @@ describe.skipIf( ! process.env.BVH_WEBGPU_TESTS )( 'WebGPU shapecast', () => {
 
 	} );
 
-	it( 'matches the distance and the point of the CPU closest point to rotated, scaled, mirrored and sheared meshes', async () => {
+	it.each( [ false, true ] )( 'matches the distance and the point of the CPU closest point to rotated, scaled, mirrored and sheared meshes (inlineTriangles: %s)', async inlineTriangles => {
 
-		const result = await page.evaluate( () => window.testScenePoints( false ) );
+		const result = await page.evaluate( inline => window.testScenePoints( inline ), inlineTriangles );
 		expect( result.compared ).toBeGreaterThan( 200 );
 		expect( result ).toMatchObject( { distanceMismatches: 0, pointMismatches: 0 } );
 		expect( errors ).toEqual( [] );
