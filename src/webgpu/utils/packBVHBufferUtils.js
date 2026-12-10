@@ -42,7 +42,8 @@ const _child = { kind: 0, index: 0, data: 0 };
 const _collapseCache = /* @__PURE__ */ new WeakMap();
 function getCollapse( root ) {
 
-	// cached so a tree packs into the same nodes after a refit changes its bounds
+	// Cached so a tree packs into the same nodes after a refit changes its bounds. The root buffer
+	// is a safe key since a build allocates new buffers and nothing rewrites the topology in one.
 	if ( _collapseCache.has( root ) ) {
 
 		return _collapseCache.get( root );
