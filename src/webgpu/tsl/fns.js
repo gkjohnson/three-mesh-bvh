@@ -1,6 +1,7 @@
 /** @import { FunctionNode } from 'three/tsl'; */
 import { wgslTagFn } from '../nodes/WGSLTagFnNode.js';
 import { rayIntersectionResultStruct, rayStruct } from './structs.js';
+import { rayTriangleDistance } from '../shapecastFns/rayShapecastUtils.js';
 
 /**
  * WGSL function node that finds the closest point on a triangle to `p` and returns the barycoord.
@@ -66,54 +67,21 @@ export const intersectRayTriangle = wgslTagFn/* wgsl */ `
 	// fn
 	fn intersectRayTriangle( ray: ${ rayStruct }, a: vec3f, b: vec3f, c: vec3f, threshold: f32 ) -> ${ rayIntersectionResultStruct } {
 
-		const DET_EPSILON = 1e-15;
-
 		var result: ${ rayIntersectionResultStruct };
 		result.didHit = false;
 
-		let edge1 = b - a;
-		let edge2 = c - a;
-		let n = cross( edge1, edge2 );
-
-		let det = - dot( ray.direction, n );
-		if ( abs( det ) < DET_EPSILON ) {
-
-			return result;
-
-		}
-
-		let invdet = 1.0 / det;
-
-		let AO = ray.origin - a;
-		let DAO = cross( AO, ray.direction );
-
-		let u = dot( edge2, DAO ) * invdet;
-		if ( u < 0.0 || u > 1.0 ) {
-
-			return result;
-
-		}
-
-		let v = - dot( edge1, DAO ) * invdet;
-		if ( v < 0.0 || u + v > 1.0 ) {
-
-			return result;
-
-		}
-
-		let t = dot( AO, n ) * invdet;
-		let w = 1.0 - u - v;
-		if ( t < threshold ) {
+		let hit = ${ rayTriangleDistance }( ray.origin, ray.direction, a, b, c );
+		if ( hit.w == 0.0 || hit.x < threshold ) {
 
 			return result;
 
 		}
 
 		result.didHit = true;
-		result.barycoord = vec3f( w, u, v );
-		result.dist = t;
-		result.side = sign( det );
-		result.normal = result.side * normalize( n );
+		result.barycoord = vec3f( 1.0 - hit.y - hit.z, hit.y, hit.z );
+		result.dist = hit.x;
+		result.side = sign( hit.w );
+		result.normal = result.side * normalize( cross( b - a, c - a ) );
 
 		return result;
 
