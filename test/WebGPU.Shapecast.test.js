@@ -94,6 +94,51 @@ describe.skipIf( ! process.env.BVH_WEBGPU_TESTS )( 'WebGPU shapecast', () => {
 
 	} );
 
+	it( 'hits with direction components too small for the quantized node step', async () => {
+
+		const result = await page.evaluate( () => window.testTinyDirectionRays() );
+		expect( result ).toEqual( [ 450, 450, 450, 450, 450 ] );
+		expect( errors ).toEqual( [] );
+
+	} );
+
+	it( 'finds the same hits with boundsDistanceFn as with intersectsBoundsFn, testing fewer bounds.', async () => {
+
+		const { distance, intersects } = await page.evaluate( () => window.testBoundsDistance() );
+		expect( distance.distances.filter( dist => dist >= 0 ).length ).toBeGreaterThan( 20 );
+		expect( distance.distances ).toEqual( intersects.distances );
+
+		// the nearest bounds are traversed first, so more of the others are beyond the closest hit
+		expect( distance.boundsTests ).toBeLessThan( intersects.boundsTests );
+		expect( errors ).toEqual( [] );
+
+	} );
+
+	it( 'does not traverse the unused children of a node too small for the precision of the ray distance.', async () => {
+
+		// the root of the TLAS and of the mesh, and its one leaf
+		const result = await page.evaluate( () => window.testTinyNodeRay() );
+		expect( result ).toEqual( [ 2, 1 ] );
+		expect( errors ).toEqual( [] );
+
+	} );
+
+	it( 'matches the distance, normal, side, barycoord and indices of CPU raycasts against overlapping meshes, before and after their transforms update', async () => {
+
+		const { before, after } = await page.evaluate( () => window.testSceneRays() );
+		expect( before.hits ).toBeGreaterThan( 50 );
+		expect( after.hits ).toBeGreaterThan( 50 );
+		for ( const result of [ before, after ] ) {
+
+			expect( result.compared ).toBeGreaterThan( 50 );
+			expect( result ).toMatchObject( { mismatches: 0, normalMismatches: 0, sideMismatches: 0, barycoordMismatches: 0, indexMismatches: 0 } );
+
+		}
+
+		expect( errors ).toEqual( [] );
+
+	} );
+
 	it( 'reads vertices packed without padding through getVertex, getVertexPosition, sampleTrianglePoint and raycasts', async () => {
 
 		const { values, expected } = await page.evaluate( () => window.testGetVertex() );
