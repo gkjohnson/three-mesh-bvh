@@ -133,6 +133,11 @@ function toObject3D( item ) {
  * `this.attributeLayout` describes how a vertex is packed in `storage.geometry` once `update` has run: the
  * vertex `stride` and the `offset` and `size` of each attribute, in 32-bit words.
  *
+ * `this.storage` holds the buffers the functions read: `nodes`, `objects`, `geometry` and, with
+ * `inlineTriangles`, `triangles`. A triangle of `storage.triangles` is three `vec4u`: the bits of the
+ * edge from its first vertex to its second, of the edge to its third and of its first vertex, each
+ * followed by the index of the first, second and third vertex.
+ *
  * Ray queries expect a normalized, scene-space `ray.direction` and treat triangles as two-sided.
  * A positive `ray.maxDist` excludes hits at or beyond that distance; zero means unbounded.
  * No alpha or material tests are applied.
@@ -161,8 +166,9 @@ export class BVHComputeData {
 	 * @param {boolean} [options.inlineTriangles=false]
 	 * When true, every triangle is stored with its vertex positions next to its vertex indices, in the
 	 * order of the BVH, so a ray query reads the triangles of a leaf from one place rather than through
-	 * the index and the vertex attributes. Ray queries are faster for 36 more bytes per triangle and
-	 * one more storage buffer, `storage.triangles`, which replaces the index data of `storage.geometry`.
+	 * the index and the vertex attributes, which is faster. The triangles take one more storage buffer,
+	 * `storage.triangles`, at 48 bytes per triangle, in place of the 12 bytes per triangle of index data
+	 * in `storage.geometry`: 36 more bytes per triangle. It cannot be changed after construction.
 	 */
 	constructor( objects, options = {} ) {
 
@@ -222,7 +228,7 @@ export class BVHComputeData {
 		this.fns.getTriangleIndices = getTriangleIndicesFn( this );
 		this.fns.getTriangle = getTriangleFn( this );
 
-		// these read through "fns.getTriangleIndices" and "fns.getVertexPosition", so "fns" must exist first
+		// these read triangles through "fns", so it must exist first
 		this.fns.raycastFirstHit = getRaycastFirstHitFn( this );
 		this.fns.raycastAnyHit = getRaycastAnyHitFn( this );
 		this.fns.closestPointToPoint = getClosestPointToPointFn( this );
@@ -485,12 +491,12 @@ export class BVHComputeData {
 		// its attributes, so the index and attributes take one storage binding and a geometry can be
 		// rewritten or moved on its own. The indices are relative to the block's attributes and the leaf
 		// triangle offsets to its index data. With "inlineTriangles" the index data moves to the triangle
-		// buffer, as a record of three vec4 per triangle that also holds its positions, and "indexOffset"
-		// counts the vec4 before the records of the geometry.
+		// buffer, as a vec4 per index that also holds a position, and "indexOffset" counts those vec4.
+		// That buffer has at least two elements for the reason in the note above.
 		const { inlineTriangles } = this;
 		const attributesWordLength = attributesBufferLength * attributeLayout.stride;
 		const geometryBuffer = new Uint32Array( Math.max( ( inlineTriangles ? 0 : indexBufferLength ) + attributesWordLength, 2 ) );
-		const trianglesBuffer = inlineTriangles ? new Uint32Array( Math.max( indexBufferLength * 4, 8 ) ) : null;
+		const trianglesBuffer = inlineTriangles ? new Uint32Array( Math.max( indexBufferLength, 2 ) * 4 ) : null;
 		const bvhNodesBuffer = new ArrayBuffer( bvhNodesBufferLength );
 
 		// pack each unique geometry ( index + attributes ) once

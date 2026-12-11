@@ -19,11 +19,9 @@ export function getRaycastFirstHitFn( bvhData ) {
 	const { objects } = bvhData.storage;
 	const { getTriangle, getTriangleIndices } = bvhData.fns;
 
-	// The distance to the end of the ray or the closest hit so far, and that hit as the barycoords
-	// of its second and third vertex, the determinant, its triangle and its object. A hit writes
-	// these alone and the result is derived from them once the traversal is complete: the rays of a
-	// group reach their hits and leave their objects at different steps, so what is done there is
-	// done once per ray rather than once per group.
+	// The distance to the end of the ray or the closest hit so far, and that hit as its barycoords
+	// and determinant, its triangle and its object. A hit writes these alone, and the result is
+	// derived from them once, after the traversal.
 	const closest = float().toVar( 'bvh_closestDist' );
 	const closestHit = vec3().toVar( 'bvh_closestHit' );
 	const closestTriangle = uint().toVar( 'bvh_closestTriangle' );

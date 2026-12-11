@@ -84,12 +84,9 @@ export const rayNodeDistance = wgslTagFn/* wgsl */`
 	}
 `;
 
-// The ray / triangle test, shared as source rather than as a function so that nothing is called per
-// triangle where it is written into a loop over triangles. "rayTriangleTest" declares the determinant
-// "det", the barycoords "u" and "v" of the second and third vertex and the distance "t" along the ray
-// from the "edge1", "edge2" and "a" in scope, as "fns.getTriangle" returns them, and the ray origin
-// and direction of the given names. "RAY_TRIANGLE_HIT" is the condition that the ray hits the
-// triangle, at any distance along it.
+// The ray / triangle test as source, so nothing is called per triangle in a loop over them. It
+// declares the determinant "det", the barycoords "u" and "v" and the distance "t" from the "edge1",
+// "edge2" and "a" in scope. "RAY_TRIANGLE_HIT" is true where the ray hits, at any distance.
 const DET_EPSILON = 1e-15;
 export const RAY_TRIANGLE_HIT = `abs( det ) >= ${ DET_EPSILON } && u >= 0.0 && v >= 0.0 && u + v <= 1.0`;
 export const rayTriangleTest = ( origin, direction ) => wgslTagCode/* wgsl */`
