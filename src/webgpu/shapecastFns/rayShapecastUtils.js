@@ -4,9 +4,10 @@ import { bvhNodeStruct } from '../tsl/structs.js';
 
 export const FLT_MAX = 3.402823e38;
 
-// A ray with what the traversal needs of it derived once per ray and object rather than per node.
-// "invDirection" is 0 on the axes the ray is parallel to, "maxDist" is the largest float for an
-// unbounded ray and "distScale" converts a distance along the ray to world space.
+// The shape the ray queries traverse with: a ray in the space of the BVH being traversed, with the
+// values every node test needs of it. "invDirection" is 0 on the axes the ray is parallel to,
+// "maxDist" is the largest float for an unbounded ray and "distScale" converts a distance along the
+// ray to world space.
 export const traversalRayStruct = new StructTypeNode( {
 	origin: 'vec3f',
 	direction: 'vec3f',
