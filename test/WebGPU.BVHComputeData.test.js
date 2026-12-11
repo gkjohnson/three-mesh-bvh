@@ -1,23 +1,28 @@
 import {
 	BatchedMesh,
 	Bone,
+	Box3,
 	BoxGeometry,
 	BufferAttribute,
 	BufferGeometry,
 	Float16BufferAttribute,
+	Group,
 	InstancedMesh,
 	InterleavedBuffer,
 	InterleavedBufferAttribute,
+	Matrix4,
 	Mesh,
 	MeshBasicMaterial,
 	REVISION,
 	Skeleton,
 	SkinnedMesh,
 	TorusKnotGeometry,
+	Vector3,
 	Vector4,
 } from 'three';
 import { appendGeometryData, getAttributeLayout } from '../src/webgpu/utils/packBVHBufferUtils.js';
 import { CENTER, computeBatchedBoundsTree, MeshBVH, ObjectBVH } from '../src/index.js';
+import { ClusteredBVH } from '../src/webgpu/ClusteredBVH.js';
 import { runTestMatrix } from './utils.js';
 
 const attributes = {
@@ -599,6 +604,218 @@ describe.skipIf( ! IS_REVISION_185 )( 'BVHComputeData', () => {
 
 			expect( info.objectIndex ).toBe( i );
 			expect( data.getObjectInfo( info.object, info.instanceId, info.group ) ).toEqual( info );
+
+		} );
+
+	} );
+
+	describe( 'adjustPrimitiveBounds', () => {
+
+		// a scene with enough triangles per mesh to be split into several clusters, a moved mesh and an InstancedMesh
+		function createScene() {
+
+			const geometry = new TorusKnotGeometry( 1, 0.4, 100, 16 );
+			const movedMesh = new Mesh( geometry );
+			movedMesh.position.set( 3, - 2, 1 );
+			movedMesh.rotation.set( 0.3, 1.2, - 0.5 );
+			movedMesh.scale.setScalar( 1.5 );
+
+			const instancedMesh = new InstancedMesh( geometry, new MeshBasicMaterial(), 2 );
+			instancedMesh.position.set( - 4, 0, 0 );
+			instancedMesh.setMatrixAt( 0, new Matrix4().makeTranslation( 0, 5, 0 ) );
+			instancedMesh.setMatrixAt( 1, new Matrix4().makeRotationY( 0.7 ).scale( new Vector3( 2, 1, 0.5 ) ) );
+
+			const objects = [ new Mesh( geometry ), movedMesh, instancedMesh ];
+			objects.forEach( object => object.updateMatrixWorld() );
+
+			return { objects, movedMesh, instancedMesh };
+
+		}
+
+		// the bounds "ClusteredBVH" writes for every top level primitive
+		function getPrimitiveBounds( clusteredBVH ) {
+
+			const count = clusteredBVH.primitiveBuffer.length / clusteredBVH.primitiveBufferStride;
+			const bounds = new Float32Array( count * 6 );
+			for ( let i = 0; i < count; i ++ ) {
+
+				clusteredBVH.writePrimitiveBounds( i, bounds, i * 6 );
+
+			}
+
+			return bounds;
+
+		}
+
+		function getBox( bounds, i ) {
+
+			return new Box3().setFromArray( bounds.subarray( i * 6, i * 6 + 6 ) );
+
+		}
+
+		// identifies a primitive across builds, which may order the primitives differently
+		function getPrimitiveKey( clusteredBVH, i ) {
+
+			const { primitiveBuffer, primitiveBufferStride } = clusteredBVH;
+			return primitiveBuffer.subarray( i * primitiveBufferStride, ( i + 1 ) * primitiveBufferStride ).join();
+
+		}
+
+		it( 'writes the same bounds and nodes without a callback.', async () => {
+
+			const { objects } = createScene();
+			const reference = new BVHComputeData( objects, { attributes: { position: 'vec3f' } } );
+			await reference.update();
+
+			// a callback that leaves the target as is must not change anything, either
+			for ( const adjustPrimitiveBounds of [ null, () => {} ] ) {
+
+				const data = new BVHComputeData( objects, { attributes: { position: 'vec3f' }, adjustPrimitiveBounds } );
+				await data.update();
+
+				expect( getPrimitiveBounds( data.bvh ) ).toEqual( getPrimitiveBounds( reference.bvh ) );
+				expect( new Uint8Array( data.bvh._roots[ 0 ] ) ).toEqual( new Uint8Array( reference.bvh._roots[ 0 ] ) );
+				expect( new Uint8Array( data.storage.nodes.value.array.buffer ) ).toEqual( new Uint8Array( reference.storage.nodes.value.array.buffer ) );
+
+			}
+
+		} );
+
+		it( 'widens the bounds of the objects the callback adjusts.', async () => {
+
+			const { objects, movedMesh } = createScene();
+			const reference = new BVHComputeData( objects, { attributes: { position: 'vec3f' } } );
+			await reference.update();
+
+			const data = new BVHComputeData( objects, {
+				attributes: { position: 'vec3f' },
+				adjustPrimitiveBounds: ( object, instanceId, localBox, inverseMatrixWorld, target ) => {
+
+					if ( object === movedMesh ) {
+
+						target.expandByScalar( 1 );
+
+					}
+
+				},
+			} );
+			await data.update();
+
+			const { bvh } = data;
+			const referenceBounds = getPrimitiveBounds( reference.bvh );
+			const adjustedBounds = getPrimitiveBounds( bvh );
+			const referenceIndices = new Map();
+			for ( let i = 0, l = referenceBounds.length / 6; i < l; i ++ ) {
+
+				referenceIndices.set( getPrimitiveKey( reference.bvh, i ), i );
+
+			}
+
+			let adjustedCount = 0;
+			for ( let i = 0, l = adjustedBounds.length / 6; i < l; i ++ ) {
+
+				const object = bvh.objects[ bvh.getObjectId( bvh.primitiveBuffer[ 2 * i ] ) ];
+				const key = getPrimitiveKey( bvh, i );
+				expect( referenceIndices.has( key ) ).toBe( true );
+
+				const referenceBox = getBox( referenceBounds, referenceIndices.get( key ) );
+				const adjustedBox = getBox( adjustedBounds, i );
+				const expectedBox = referenceBox.clone();
+				if ( object === movedMesh ) {
+
+					adjustedCount ++;
+					expectedBox.expandByScalar( 1 );
+
+				}
+
+				// the box is widened before it is rounded to 32 bit floats, so it is compared with a tolerance
+				expect( adjustedBox.containsBox( referenceBox ) ).toBe( true );
+				expect( adjustedBox.min.distanceTo( expectedBox.min ) ).toBeLessThan( 1e-5 );
+				expect( adjustedBox.max.distanceTo( expectedBox.max ) ).toBeLessThan( 1e-5 );
+
+			}
+
+			// the moved mesh is split into several clusters, and the top level bounds hold the widened ones
+			expect( adjustedCount ).toBeGreaterThan( 1 );
+			const rootBox = new Box3().setFromArray( new Float32Array( bvh._roots[ 0 ], 0, 6 ) );
+			const referenceRootBox = new Box3().setFromArray( new Float32Array( reference.bvh._roots[ 0 ], 0, 6 ) );
+			expect( rootBox.containsBox( referenceRootBox ) ).toBe( true );
+			expect( rootBox.equals( referenceRootBox ) ).toBe( false );
+
+		} );
+
+		it( 'passes the object, instance, local bounds and inverse matrix with the target in the bvh frame.', () => {
+
+			const { objects, movedMesh, instancedMesh } = createScene();
+			const root = new Group();
+			root.position.set( 1, 2, 3 );
+			root.rotation.set( 0, 0.4, 0 );
+			root.add( ...objects );
+			root.updateMatrixWorld();
+
+			// "getBVH" must return the same bvh for the same geometry
+			const bvhCache = new Map();
+			const getBVH = object => {
+
+				if ( ! bvhCache.has( object.geometry ) ) {
+
+					bvhCache.set( object.geometry, new MeshBVH( object.geometry ) );
+
+				}
+
+				return bvhCache.get( object.geometry );
+
+			};
+
+			const calls = [];
+			const clusteredBVH = new ClusteredBVH( root, {
+				getBVH,
+				adjustPrimitiveBounds: ( object, instanceId, localBox, inverseMatrixWorld, target ) => {
+
+					calls.push( {
+						object,
+						instanceId,
+						localBox: localBox.clone(),
+						inverseMatrixWorld: inverseMatrixWorld.clone(),
+						target: target.clone(),
+					} );
+
+				},
+			} );
+
+			// the callback runs once for every primitive written
+			calls.length = 0;
+			getPrimitiveBounds( clusteredBVH );
+			expect( calls ).toHaveLength( clusteredBVH.primitiveBuffer.length / clusteredBVH.primitiveBufferStride );
+
+			const instanceMatrix = new Matrix4();
+			const expectedMatrix = new Matrix4();
+			const inverseRootMatrix = root.matrixWorld.clone().invert();
+			calls.forEach( ( { object, instanceId, localBox, inverseMatrixWorld, target }, i ) => {
+
+				const compositeId = clusteredBVH.primitiveBuffer[ 2 * i ];
+				expect( object ).toBe( clusteredBVH.objects[ clusteredBVH.getObjectId( compositeId ) ] );
+				expect( instanceId ).toBe( clusteredBVH.getInstanceId( compositeId ) );
+				expect( inverseMatrixWorld.equals( inverseRootMatrix ) ).toBe( true );
+
+				// "localBox" is in the object's local space, "target" holds it mapped into the bvh frame
+				expectedMatrix.copy( object.matrixWorld );
+				if ( object.isInstancedMesh ) {
+
+					object.getMatrixAt( instanceId, instanceMatrix );
+					expectedMatrix.multiply( instanceMatrix );
+
+				}
+
+				expectedMatrix.premultiply( inverseMatrixWorld );
+				const expectedBox = localBox.clone().applyMatrix4( expectedMatrix );
+				expect( target.min.distanceTo( expectedBox.min ) ).toBeLessThan( 1e-5 );
+				expect( target.max.distanceTo( expectedBox.max ) ).toBeLessThan( 1e-5 );
+
+			} );
+
+			expect( calls.some( ( { object } ) => object === movedMesh ) ).toBe( true );
+			expect( calls.filter( ( { object } ) => object === instancedMesh ).map( ( { instanceId } ) => instanceId ).sort() ).toEqual( [ 0, 1 ] );
 
 		} );
 
