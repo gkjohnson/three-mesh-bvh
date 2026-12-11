@@ -286,6 +286,32 @@ async function init() {
 
 	};
 
+	// the seeded generator of the scene tests, of values in [ - 0.5, 0.5 )
+	const createRandom = () => {
+
+		let seed = 1;
+		return () => ( seed = ( Math.imul( seed, 1664525 ) + 1013904223 ) >>> 0 ) / 4294967296 - 0.5;
+
+	};
+
+	// overlapping meshes of a geometry that are rotated and scaled, every other one mirrored
+	const createScene = ( geometry, count ) => {
+
+		const group = new Group();
+		for ( let i = 0; i < count; i ++ ) {
+
+			const mesh = new Mesh( geometry );
+			mesh.position.set( i % 3 - 1, Math.floor( i / 3 ) - 0.5, 0 ).multiplyScalar( 1.5 );
+			mesh.scale.set( i % 2 ? - 0.7 : 1.2, 0.5 + i % 3, 1.3 );
+			mesh.rotation.set( i * 0.17, i * 0.31, 0.2 );
+			group.add( mesh );
+
+		}
+
+		return group;
+
+	};
+
 	// Random rays against overlapping transformed meshes, some mirrored, before and after the meshes
 	// move. Returns the number of rays that hit, how many disagree with the CPU on the hit or its
 	// distance, and of the hits compared how many disagree on the normal, side, barycoord or indices,
@@ -295,21 +321,10 @@ async function init() {
 		const count = 512;
 		const knot = new TorusKnotGeometry( 1, 0.35, 96, 12 );
 		knot.boundsTree = new MeshBVH( knot );
-		const group = new Group();
-		for ( let i = 0; i < 6; i ++ ) {
-
-			const mesh = new Mesh( knot );
-			mesh.position.set( i % 3 - 1, Math.floor( i / 3 ) - 0.5, 0 ).multiplyScalar( 1.5 );
-			mesh.scale.set( i % 2 ? - 0.7 : 1.2, 0.5 + i % 3, 1.3 );
-			mesh.rotation.set( i * 0.17, i * 0.31, 0.2 );
-			group.add( mesh );
-
-		}
-
+		const group = createScene( knot, 6 );
 		group.updateMatrixWorld( true );
 
-		let seed = 1;
-		const random = () => ( seed = ( Math.imul( seed, 1664525 ) + 1013904223 ) >>> 0 ) / 4294967296 - 0.5;
+		const random = createRandom();
 		const rays = new Float32Array( count * 8 );
 		for ( let i = 0; i < count; i ++ ) {
 
@@ -413,37 +428,26 @@ async function init() {
 
 	};
 
-	// Random points against overlapping meshes that are rotated, scaled, mirrored and sheared. Returns
-	// how many closest point distances disagree with a search of every triangle on the CPU.
+	// Random points against overlapping meshes that are rotated, scaled, mirrored and, for the last
+	// two, lightly and strongly sheared. Returns how many closest point distances disagree with the
+	// nearest of every triangle on the CPU, and of the points compared how many disagree.
 	window.testScenePoints = async inlineTriangles => {
 
 		const count = 256;
 		const knot = new TorusKnotGeometry( 1, 0.35, 48, 8 );
-		const group = new Group();
-		for ( let i = 0; i < 8; i ++ ) {
+		const group = createScene( knot, 8 );
+		[ 0.3, 3 ].forEach( ( shear, i ) => {
 
-			const mesh = new Mesh( knot );
-			mesh.position.set( i % 3 - 1, Math.floor( i / 3 ) - 0.5, 0 ).multiplyScalar( 1.5 );
-			mesh.scale.set( i % 2 ? - 0.7 : 1.2, 0.5 + i % 3, 1.3 );
-			mesh.rotation.set( i * 0.17, i * 0.31, 0.2 );
+			const mesh = group.children[ 6 + i ];
 			mesh.updateMatrix();
-			if ( i >= 6 ) {
+			mesh.matrixAutoUpdate = false;
+			mesh.matrix.multiply( new Matrix4().makeShear( shear, 0, 0, shear, 0, 0 ) );
 
-				// a light and a strong shear
-				const shear = i === 6 ? 0.3 : 3;
-				mesh.matrixAutoUpdate = false;
-				mesh.matrix.multiply( new Matrix4().makeShear( shear, 0, 0, shear, 0, 0 ) );
-
-			}
-
-			group.add( mesh );
-
-		}
+		} );
 
 		group.updateMatrixWorld( true );
 
-		let seed = 1;
-		const random = () => ( seed = ( Math.imul( seed, 1664525 ) + 1013904223 ) >>> 0 ) / 4294967296 - 0.5;
+		const random = createRandom();
 		const points = new Float32Array( count * 4 );
 		for ( let i = 0; i < count; i ++ ) points.set( [ random() * 8, random() * 8, random() * 8, 0 ], i * 4 );
 
@@ -451,50 +455,63 @@ async function init() {
 		await sceneData.update();
 
 		const input = storage( new StorageBufferAttribute( points, 4 ), 'vec4' ).toReadOnly();
+		const STRIDE = 4;
 		const bits = await readCompute( output => wgslTagFn`
 			fn scenePoints() -> void {
 				for ( var i = 0u; i < ${ count }u; i ++ ) {
-					let point = ${ input }[ i ].xyz;
 					var result: ${ pointQueryResultStruct };
-					let found = ${ sceneData.fns.closestPointToPoint }( point, &result );
-					let dist = distance( point, result.closestPoint );
-					let isConsistent = found && abs( dist * dist - result.distanceSq ) <= 1e-3 * result.distanceSq;
-					${ output }[ i ] = bitcast<u32>( select( -1.0, dist, isConsistent ) );
+					let found = ${ sceneData.fns.closestPointToPoint }( ${ input }[ i ].xyz, &result );
+					let base = i * ${ STRIDE }u;
+					${ output }[ base ] = bitcast<u32>( select( -1.0, result.distanceSq, found ) );
+					for ( var j = 0u; j < 3u; j ++ ) {
+						${ output }[ base + 1u + j ] = bitcast<u32>( result.closestPoint[ j ] );
+					}
 				}
 			}
-		`(), count );
+		`(), count * STRIDE );
 		sceneData.dispose();
 
-		const dists = new Float32Array( new Uint32Array( bits ).buffer );
-		const position = knot.attributes.position;
-		const triangle = new Triangle();
-		const point = new Vector3();
-		const target = new Vector3();
-		let mismatches = 0;
-		for ( let i = 0; i < count; i ++ ) {
+		// every triangle in world space
+		const triangles = group.children.flatMap( mesh => {
 
-			point.fromArray( points, i * 4 );
+			return Array.from( { length: knot.index.count / 3 }, ( _, faceIndex ) => {
 
-			let expected = Infinity;
-			group.children.forEach( mesh => {
-
-				for ( let t = 0; t < knot.index.count; t += 3 ) {
-
-					triangle.setFromAttributeAndIndices( position, knot.index.getX( t ), knot.index.getX( t + 1 ), knot.index.getX( t + 2 ) );
-					triangle.a.applyMatrix4( mesh.matrixWorld );
-					triangle.b.applyMatrix4( mesh.matrixWorld );
-					triangle.c.applyMatrix4( mesh.matrixWorld );
-					expected = Math.min( expected, triangle.closestPointToPoint( point, target ).distanceTo( point ) );
-
-				}
+				const triangle = new Triangle().setFromAttributeAndIndices( knot.attributes.position, ...[ 0, 1, 2 ].map( j => knot.index.getX( faceIndex * 3 + j ) ) );
+				triangle.a.applyMatrix4( mesh.matrixWorld );
+				triangle.b.applyMatrix4( mesh.matrixWorld );
+				triangle.c.applyMatrix4( mesh.matrixWorld );
+				return triangle;
 
 			} );
 
-			mismatches += ! ( Math.abs( dists[ i ] - expected ) <= 1e-3 );
+		} );
+
+		// The distances are up to ~8 and measure within 1e-6 of the CPU here, and the points within
+		// 1e-5. A triangle within TIE_DISTANCE of the nearest can be the nearest on the GPU.
+		const DISTANCE_TOLERANCE = 1e-5, POINT_TOLERANCE = 1e-4, TIE_DISTANCE = 1e-5;
+		const values = new Float32Array( new Uint32Array( bits ).buffer );
+		const point = new Vector3();
+		let distanceMismatches = 0, compared = 0, pointMismatches = 0;
+		for ( let i = 0; i < count; i ++ ) {
+
+			point.fromArray( points, i * 4 );
+			const closestPoints = triangles.map( triangle => triangle.closestPointToPoint( point, new Vector3() ) );
+			const distances = closestPoints.map( closestPoint => closestPoint.distanceTo( point ) );
+			const nearest = distances.indexOf( Math.min( ...distances ) );
+
+			const base = i * STRIDE;
+			distanceMismatches += ! ( Math.abs( Math.sqrt( values[ base ] ) - distances[ nearest ] ) <= DISTANCE_TOLERANCE );
+
+			// the point is not compared where a triangle as near has its closest point elsewhere
+			const isTie = distances.some( ( distance, j ) => distance - distances[ nearest ] < TIE_DISTANCE && closestPoints[ j ].distanceTo( closestPoints[ nearest ] ) > POINT_TOLERANCE / 2 );
+			if ( isTie ) continue;
+
+			compared ++;
+			pointMismatches += ! ( closestPoints[ nearest ].distanceTo( new Vector3().fromArray( values, base + 1 ) ) <= POINT_TOLERANCE );
 
 		}
 
-		return { count, mismatches };
+		return { count, distanceMismatches, compared, pointMismatches };
 
 	};
 
