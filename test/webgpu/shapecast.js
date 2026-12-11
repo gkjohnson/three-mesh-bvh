@@ -1,4 +1,4 @@
-import { BoxGeometry, BufferAttribute, BufferGeometry, DataUtils, DoubleSide, Group, Mesh, OrthographicCamera, PerspectiveCamera, Ray, TorusKnotGeometry, Vector3 } from 'three';
+import { BoxGeometry, BufferAttribute, BufferGeometry, DataUtils, DoubleSide, Group, Matrix3, Mesh, OrthographicCamera, PerspectiveCamera, Ray, TorusKnotGeometry, Vector3 } from 'three';
 import { WebGPURenderer, StorageBufferAttribute, StructTypeNode } from 'three/webgpu';
 import { storage, uint, uniform } from 'three/tsl';
 import { MeshBVH, NOT_INTERSECTED, INTERSECTED, STOP_TRAVERSAL } from '../../src/index.js';
@@ -286,8 +286,9 @@ async function init() {
 
 	};
 
-	// Random rays against overlapping transformed meshes, before and after the meshes move. Returns
-	// the number of rays that hit and how many disagree with the CPU on the hit or its distance.
+	// Random rays against overlapping transformed meshes, some mirrored, before and after the meshes
+	// move. Returns the number of rays that hit, how many disagree with the CPU on the hit or its
+	// distance, and of the hits compared how many disagree on the normal, side, barycoord or indices.
 	window.testSceneRays = async () => {
 
 		const count = 512;
@@ -321,9 +322,10 @@ async function init() {
 		await sceneData.update();
 
 		const input = storage( new StorageBufferAttribute( rays, 4 ), 'vec4' ).toReadOnly();
+		const STRIDE = 13;
 		const run = async () => {
 
-			const bits = await readCompute( output => wgslTagFn`
+			const bits = new Uint32Array( await readCompute( output => wgslTagFn`
 				fn sceneRays() -> void {
 					for ( var i = 0u; i < ${ count }u; i ++ ) {
 						var ray: ${ rayStruct };
@@ -331,18 +333,27 @@ async function init() {
 						ray.direction = ${ input }[ i * 2u + 1u ].xyz;
 						var hit: ${ rayIntersectionResultStruct };
 						let didHit = ${ sceneData.fns.raycastFirstHit }( ray, &hit );
-						${ output }[ i ] = bitcast<u32>( select( -1.0, hit.dist, didHit ) );
-						if ( ${ sceneData.fns.raycastAnyHit }( ray ) != didHit ) { ${ output }[ i ] = bitcast<u32>( -2.0 ); }
+						let base = i * ${ STRIDE }u;
+						${ output }[ base ] = bitcast<u32>( select( -1.0, hit.dist, didHit ) );
+						if ( ${ sceneData.fns.raycastAnyHit }( ray ) != didHit ) { ${ output }[ base ] = bitcast<u32>( -2.0 ); }
+						let values = array<f32, 7>( hit.normal.x, hit.normal.y, hit.normal.z, hit.side, hit.barycoord.x, hit.barycoord.y, hit.barycoord.z );
+						for ( var j = 0u; j < 7u; j ++ ) {
+							${ output }[ base + 1u + j ] = bitcast<u32>( values[ j ] );
+						}
+						${ output }[ base + 8u ] = hit.objectIndex;
+						for ( var j = 0u; j < 4u; j ++ ) {
+							${ output }[ base + 9u + j ] = hit.indices[ j ];
+						}
 					}
 				}
-			`(), count );
+			`(), count * STRIDE ) );
 
-			const dists = new Float32Array( new Uint32Array( bits ).buffer );
-			let hits = 0, mismatches = 0;
+			const values = new Float32Array( bits.buffer );
+			let hits = 0, mismatches = 0, compared = 0, normalMismatches = 0, sideMismatches = 0, barycoordMismatches = 0, indexMismatches = 0;
 			for ( let i = 0; i < count; i ++ ) {
 
 				const ray = new Ray( new Vector3().fromArray( rays, i * 8 ), new Vector3().fromArray( rays, i * 8 + 4 ) );
-				let expected = - 1;
+				let expected = - 1, expectedHit = null;
 				group.children.forEach( mesh => {
 
 					const local = ray.clone().applyMatrix4( mesh.matrixWorld.clone().invert() );
@@ -350,18 +361,44 @@ async function init() {
 					if ( hit ) {
 
 						const dist = hit.point.applyMatrix4( mesh.matrixWorld ).distanceTo( ray.origin );
-						expected = expected < 0 ? dist : Math.min( expected, dist );
+						if ( expected < 0 || dist < expected ) {
+
+							expected = dist;
+							expectedHit = { ...hit, mesh, local };
+
+						}
 
 					}
 
 				} );
 
+				const base = i * STRIDE;
 				hits += expected >= 0;
-				mismatches += Math.abs( dists[ i ] - expected ) > 1e-3;
+				mismatches += Math.abs( values[ base ] - expected ) > 1e-3;
+
+				// Within f32 error of an edge the GPU and the CPU can hit either of the triangles that
+				// share it, so the hits that near to one are not compared.
+				if ( expectedHit === null || Math.min( ...expectedHit.barycoord ) < 1e-2 ) continue;
+
+				// the hit normal faces the ray origin, and "side" is 1 for a front face of the geometry
+				const { face, barycoord, faceIndex, mesh, local } = expectedHit;
+				const isFront = face.normal.dot( local.direction ) < 0;
+				const normal = face.normal.clone().applyNormalMatrix( new Matrix3().getNormalMatrix( mesh.matrixWorld ) );
+				if ( normal.dot( ray.direction ) > 0 ) normal.negate();
+
+				compared ++;
+
+				// a unit normal from f32 positions is within ~1e-7, with room for how a GPU rounds
+				normalMismatches += normal.distanceTo( new Vector3().fromArray( values, base + 1 ) ) > 1e-5;
+				sideMismatches += values[ base + 4 ] !== ( isFront ? 1 : - 1 );
+
+				// f32 error in the hit point is ~1e-6 on triangles ~0.05 wide, so ~1e-5 measured here
+				barycoordMismatches += barycoord.distanceTo( new Vector3().fromArray( values, base + 5 ) ) > 1e-3;
+				indexMismatches += [ sceneData.getObjectInfo( mesh ).objectIndex, face.a, face.b, face.c, faceIndex ].some( ( index, j ) => index !== bits[ base + 8 + j ] );
 
 			}
 
-			return { hits, mismatches };
+			return { hits, mismatches, compared, normalMismatches, sideMismatches, barycoordMismatches, indexMismatches };
 
 		};
 

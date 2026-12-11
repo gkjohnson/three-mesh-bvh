@@ -123,13 +123,18 @@ describe.skipIf( ! process.env.BVH_WEBGPU_TESTS )( 'WebGPU shapecast', () => {
 
 	} );
 
-	it( 'matches CPU raycasts against overlapping meshes, before and after their transforms update', async () => {
+	it( 'matches the distance, normal, side, barycoord and indices of CPU raycasts against overlapping meshes, before and after their transforms update', async () => {
 
 		const { before, after } = await page.evaluate( () => window.testSceneRays() );
 		expect( before.hits ).toBeGreaterThan( 50 );
 		expect( after.hits ).toBeGreaterThan( 50 );
-		expect( before.mismatches ).toBe( 0 );
-		expect( after.mismatches ).toBe( 0 );
+		for ( const result of [ before, after ] ) {
+
+			expect( result.compared ).toBeGreaterThan( 50 );
+			expect( result ).toMatchObject( { mismatches: 0, normalMismatches: 0, sideMismatches: 0, barycoordMismatches: 0, indexMismatches: 0 } );
+
+		}
+
 		expect( errors ).toEqual( [] );
 
 	} );
