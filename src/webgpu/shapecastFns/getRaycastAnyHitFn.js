@@ -1,10 +1,9 @@
 /** @import { BVHComputeData } from '../BVHComputeData.js' */
-import { float } from 'three/tsl';
 import { wgslTagFn } from '../nodes/WGSLTagFnNode.js';
-import { rayStruct, bvhNodeBoundsStruct } from '../tsl/structs.js';
-import { intersectRayTriangle } from '../tsl/fns.js';
+import { rayStruct, bvhNodeStruct } from '../tsl/structs.js';
 import { NOT_INTERSECTED, STOP_TRAVERSAL } from '../../core/Constants.js';
-import { rayBoundsDistance } from './rayShapecastUtils.js';
+import { rayNodeDistance, rayTriangleTest, RAY_TRIANGLE_HIT, toTraversalRay, traversalRayStruct } from './rayShapecastUtils.js';
+import { readTriangle } from './getVertexFn.js';
 
 /**
  * Builds the `raycastAnyHit` shapecast function: returns whether the ray hits any triangle, ending
@@ -18,34 +17,27 @@ export function getRaycastAnyHitFn( bvhData ) {
 
 	// these are proxy nodes, so they can be referenced before the storage buffers exist
 	const { objects } = bvhData.storage;
-	const { getTriangleIndices, getVertexPosition } = bvhData.fns;
 
-	const scratchRayScalar = float( 1.0 ).toVar( 'bvh_rayScalarAnyHit' );
+	const traversal = bvhData.getShapecastFn( {
+		name: 'bvh_RaycastAnyHitTraversal',
+		shapeStruct: traversalRayStruct,
 
-	return bvhData.getShapecastFn( {
-		name: 'bvh_RaycastAnyHit',
-		shapeStruct: rayStruct,
+		nodeDistanceFn: wgslTagFn/* wgsl */`
+			fn rayNodeDistanceAnyHit( ray: ${ traversalRayStruct }, node: ${ bvhNodeStruct } ) -> vec4f {
 
-		intersectsBoundsFn: wgslTagFn/* wgsl */`
-			fn rayIntersectsBoundsAnyHit( ray: ${ rayStruct }, bounds: ${ bvhNodeBoundsStruct } ) -> u32 {
-
-				let dist = ${ rayBoundsDistance }( ray, bounds ) * ${ scratchRayScalar };
-				return u32( dist >= 0.0 && ( ray.maxDist <= 0.0 || dist < ray.maxDist ) );
+				let dist = ${ rayNodeDistance }( ray, node ) * ray.distScale;
+				return select( dist, vec4f( - 1.0 ), dist >= vec4f( ray.maxDist ) );
 
 			}
 		`,
 		intersectRangeFn: wgslTagFn/* wgsl */`
-			fn intersectRangeAnyHit( ray: ${ rayStruct }, offset: u32, count: u32, indexOffset: u32, attributesOffset: u32 ) -> u32 {
+			fn intersectRangeAnyHit( ray: ${ traversalRayStruct }, offset: u32, count: u32, indexOffset: u32, attributesOffset: u32 ) -> u32 {
 
-				for ( var ti = offset; ti < offset + count; ti = ti + 1u ) {
+				for ( var triIndex = offset; triIndex < offset + count; triIndex = triIndex + 1u ) {
 
-					let indices = ${ getTriangleIndices }( ti, indexOffset );
-					let a = ${ getVertexPosition }( indices.x, attributesOffset );
-					let b = ${ getVertexPosition }( indices.y, attributesOffset );
-					let c = ${ getVertexPosition }( indices.z, attributesOffset );
-
-					let triResult = ${ intersectRayTriangle }( ray, a, b, c, 0.0 );
-					if ( triResult.didHit && ( ray.maxDist <= 0.0 || triResult.dist * ${ scratchRayScalar } < ray.maxDist ) ) {
+					${ readTriangle( bvhData ) }
+					${ rayTriangleTest( 'ray.origin', 'ray.direction' ) }
+					if ( ${ RAY_TRIANGLE_HIT } && t >= 0.0 && t * ray.distScale < ray.maxDist ) {
 
 						return ${ STOP_TRAVERSAL }u;
 
@@ -58,26 +50,28 @@ export function getRaycastAnyHitFn( bvhData ) {
 			}
 		`,
 		transformShapeFn: wgslTagFn/* wgsl */`
-			fn transformRayAnyHit( ray: ptr<function, ${ rayStruct }>, objectIndex: u32 ) -> bool {
+			fn transformRayAnyHit( ray: ptr<function, ${ traversalRayStruct }>, objectIndex: u32 ) -> bool {
 
 				let toLocal = ${ objects }[ objectIndex ].inverseMatrixWorld;
-				ray.origin = ( toLocal * vec4f( ray.origin, 1.0 ) ).xyz;
-				ray.direction = ( toLocal * vec4f( ray.direction, 0.0 ) ).xyz;
-
-				let len = length( ray.direction );
-				ray.direction /= len;
-				${ scratchRayScalar } = 1.0 / len;
+				let origin = ( toLocal * vec4f( ray.origin, 1.0 ) ).xyz;
+				let direction = ( toLocal * vec4f( ray.direction, 0.0 ) ).xyz;
+				let len = length( direction );
+				*ray = ${ toTraversalRay }( origin, direction / len, ray.maxDist, 1.0 / len );
 				return true;
 
 			}
 		`,
-		resetShapeFn: wgslTagFn/* wgsl */`
-			fn resetRayScalarAnyHit( objectIndex: u32 ) -> void {
-
-				${ scratchRayScalar } = 1.0;
-
-			}
-		`,
 	} );
+
+	const fn = wgslTagFn/* wgsl */`
+		fn bvh_RaycastAnyHit( ray: ${ rayStruct } ) -> bool {
+
+			return ${ traversal }( ${ toTraversalRay }( ray.origin, ray.direction, ray.maxDist, 1.0 ) );
+
+		}
+	`;
+
+	fn.functionName = 'bvh_RaycastAnyHit';
+	return fn;
 
 }
