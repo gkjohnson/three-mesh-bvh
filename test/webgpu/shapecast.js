@@ -429,9 +429,10 @@ async function init() {
 	};
 
 	// Random points against overlapping meshes that are rotated, scaled, mirrored and, for the last
-	// two, lightly and strongly sheared. Returns how many closest point distances disagree with the
-	// nearest of every triangle on the CPU, and of the points compared how many disagree.
-	window.testScenePoints = async inlineTriangles => {
+	// two, lightly and strongly sheared, with the mesh "flattened" scaled to zero on an axis if given.
+	// Returns how many closest point distances disagree with the nearest of every triangle on the CPU,
+	// of the points compared how many disagree, and how many points are nearest to each mesh.
+	window.testScenePoints = async ( inlineTriangles, flattened = - 1 ) => {
 
 		const count = 256;
 		const knot = new TorusKnotGeometry( 1, 0.35, 48, 8 );
@@ -445,6 +446,7 @@ async function init() {
 
 		} );
 
+		if ( flattened >= 0 ) group.children[ flattened ].scale.z = 0;
 		group.updateMatrixWorld( true );
 
 		const random = createRandom();
@@ -472,9 +474,10 @@ async function init() {
 		sceneData.dispose();
 
 		// every triangle in world space
+		const faceCount = knot.index.count / 3;
 		const triangles = group.children.flatMap( mesh => {
 
-			return Array.from( { length: knot.index.count / 3 }, ( _, faceIndex ) => {
+			return Array.from( { length: faceCount }, ( _, faceIndex ) => {
 
 				const triangle = new Triangle().setFromAttributeAndIndices( knot.attributes.position, ...[ 0, 1, 2 ].map( j => knot.index.getX( faceIndex * 3 + j ) ) );
 				triangle.a.applyMatrix4( mesh.matrixWorld );
@@ -491,6 +494,7 @@ async function init() {
 		const DISTANCE_TOLERANCE = 1e-5, POINT_TOLERANCE = 1e-4, TIE_DISTANCE = 1e-5;
 		const values = new Float32Array( new Uint32Array( bits ).buffer );
 		const point = new Vector3();
+		const nearestCounts = group.children.map( () => 0 );
 		let distanceMismatches = 0, compared = 0, pointMismatches = 0;
 		for ( let i = 0; i < count; i ++ ) {
 
@@ -501,6 +505,7 @@ async function init() {
 
 			const base = i * STRIDE;
 			distanceMismatches += ! ( Math.abs( Math.sqrt( values[ base ] ) - distances[ nearest ] ) <= DISTANCE_TOLERANCE );
+			nearestCounts[ Math.floor( nearest / faceCount ) ] ++;
 
 			// the point is not compared where a triangle as near has its closest point elsewhere
 			const isTie = distances.some( ( distance, j ) => distance - distances[ nearest ] < TIE_DISTANCE && closestPoints[ j ].distanceTo( closestPoints[ nearest ] ) > POINT_TOLERANCE / 2 );
@@ -511,7 +516,7 @@ async function init() {
 
 		}
 
-		return { count, distanceMismatches, compared, pointMismatches };
+		return { count, distanceMismatches, compared, pointMismatches, nearestCounts };
 
 	};
 

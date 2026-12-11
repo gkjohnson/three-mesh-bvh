@@ -124,6 +124,17 @@ describe.skipIf( ! process.env.BVH_WEBGPU_TESTS )( 'WebGPU shapecast', () => {
 
 	} );
 
+	it( 'finds the closest point among meshes when one is flattened by a scale of zero, whose matrix has no inverse', async () => {
+
+		// the flattened mesh is the nearest to some of the points, and is traversed for the others
+		const result = await page.evaluate( () => window.testScenePoints( false, 4 ) );
+		expect( result.nearestCounts[ 4 ] ).toBeGreaterThan( 5 );
+		expect( result.compared ).toBeGreaterThan( 200 );
+		expect( result ).toMatchObject( { distanceMismatches: 0, pointMismatches: 0 } );
+		expect( errors ).toEqual( [] );
+
+	} );
+
 	it( 'finds the same hits with boundsDistanceFn as with intersectsBoundsFn, testing fewer bounds.', async () => {
 
 		const { distance, intersects } = await page.evaluate( () => window.testBoundsDistance() );

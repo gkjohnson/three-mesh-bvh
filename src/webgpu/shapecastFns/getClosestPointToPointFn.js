@@ -120,6 +120,15 @@ export function getClosestPointToPointFn( bvhData ) {
 				${ scratchToWorldMat } = toWorld;
 				*shape = ( toLocal * vec4f( *shape, 1.0 ) ).xyz;
 
+				// three.js gives the inverse of a singular matrix as zeros, which leaves no local point to
+				// test the nodes of the object against, so none of them are skipped
+				if ( toLocal[ 3 ].w == 0.0 ) {
+
+					${ metric } = vec3f( 0.0 );
+					return true;
+
+				}
+
 				// The squared length of a local offset in world space is at least its squared components
 				// weighted by the diagonal of the Gram matrix less the other terms of each row, which is
 				// exact without a shear, and at least its squared length times "isotropic", a lower bound of
