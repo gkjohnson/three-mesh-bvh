@@ -1,7 +1,7 @@
 /** @import { BVHComputeData } from '../BVHComputeData.js' */
 /** @import { AttributeLayout } from '../utils/packBVHBufferUtils.js' */
 /** @import { Node } from 'three/webgpu' */
-import { wgslTagFn } from '../nodes/WGSLTagFnNode.js';
+import { wgslTagCode, wgslTagFn } from '../nodes/WGSLTagFnNode.js';
 
 /**
  * Builds the `getTriangleIndices` function: reads the vertex indices of a triangle from the index
@@ -51,10 +51,41 @@ export function getTriangleIndicesFn( bvhData ) {
 }
 
 /**
+ * WGSL that declares the positions of the triangle "triIndex" for a ray test: the edge "edge1" from
+ * its first vertex "a" to its second and the edge "edge2" to its third, from the "indexOffset" and
+ * "attributesOffset" in scope. It is source rather than a function so that nothing is called per
+ * triangle in a loop over them, and the one place the two layouts of the positions differ.
+ *
+ * @private
+ * @param {BVHComputeData} bvhData
+ * @returns {Node} WGSL code node.
+ */
+export function readTriangle( bvhData ) {
+
+	const { storage, fns } = bvhData;
+	if ( bvhData.inlineTriangles ) {
+
+		return wgslTagCode/* wgsl */`
+			let base = indexOffset + triIndex * 3u;
+			let edge1 = bitcast<vec3f>( ${ storage.triangles }[ base ].xyz );
+			let edge2 = bitcast<vec3f>( ${ storage.triangles }[ base + 1u ].xyz );
+			let a = bitcast<vec3f>( ${ storage.triangles }[ base + 2u ].xyz );
+		`;
+
+	}
+
+	return wgslTagCode/* wgsl */`
+		let indices = ${ fns.getTriangleIndices }( triIndex, indexOffset );
+		let a = ${ fns.getVertexPosition }( indices.x, attributesOffset );
+		let edge1 = ${ fns.getVertexPosition }( indices.y, attributesOffset ) - a;
+		let edge2 = ${ fns.getVertexPosition }( indices.z, attributesOffset ) - a;
+	`;
+
+}
+
+/**
  * Builds the `getTriangle` function: reads the positions of a triangle for a ray test as the edge
- * from its first vertex to its second, the edge to its third and its first vertex. With
- * "inlineTriangles" they are read from the record of the triangle in "storage.triangles" and otherwise
- * through its indices.
+ * from its first vertex to its second, the edge to its third and its first vertex.
  *
  * @private
  * @param {BVHComputeData} bvhData
@@ -62,36 +93,12 @@ export function getTriangleIndicesFn( bvhData ) {
  */
 export function getTriangleFn( bvhData ) {
 
-	const { storage, fns } = bvhData;
-	if ( ! bvhData.inlineTriangles ) {
-
-		return wgslTagFn/* wgsl */`
-			// fn
-			fn bvh_getTriangle( triIndex: u32, indexOffset: u32, attributesOffset: u32 ) -> mat3x3f {
-
-				let indices = ${ fns.getTriangleIndices }( triIndex, indexOffset );
-				let a = ${ fns.getVertexPosition }( indices.x, attributesOffset );
-				return mat3x3f(
-					${ fns.getVertexPosition }( indices.y, attributesOffset ) - a,
-					${ fns.getVertexPosition }( indices.z, attributesOffset ) - a,
-					a,
-				);
-
-			}
-		`;
-
-	}
-
 	return wgslTagFn/* wgsl */`
 		// fn
 		fn bvh_getTriangle( triIndex: u32, indexOffset: u32, attributesOffset: u32 ) -> mat3x3f {
 
-			let base = indexOffset + triIndex * 3u;
-			return mat3x3f(
-				bitcast<vec3f>( ${ storage.triangles }[ base ].xyz ),
-				bitcast<vec3f>( ${ storage.triangles }[ base + 1u ].xyz ),
-				bitcast<vec3f>( ${ storage.triangles }[ base + 2u ].xyz ),
-			);
+			${ readTriangle( bvhData ) }
+			return mat3x3f( edge1, edge2, a );
 
 		}
 	`;

@@ -2,7 +2,8 @@
 import { wgslTagFn } from '../nodes/WGSLTagFnNode.js';
 import { rayStruct, bvhNodeStruct } from '../tsl/structs.js';
 import { NOT_INTERSECTED, STOP_TRAVERSAL } from '../../core/Constants.js';
-import { rayNodeDistance, rayTriangleDistance, rayTriangleTest, RAY_TRIANGLE_HIT, toTraversalRay, traversalRayStruct } from './rayShapecastUtils.js';
+import { rayNodeDistance, rayTriangleTest, RAY_TRIANGLE_HIT, toTraversalRay, traversalRayStruct } from './rayShapecastUtils.js';
+import { readTriangle } from './getVertexFn.js';
 
 /**
  * Builds the `raycastAnyHit` shapecast function: returns whether the ray hits any triangle, ending
@@ -16,7 +17,6 @@ export function getRaycastAnyHitFn( bvhData ) {
 
 	// these are proxy nodes, so they can be referenced before the storage buffers exist
 	const { objects } = bvhData.storage;
-	const { getTriangle } = bvhData.fns;
 
 	const traversal = bvhData.getShapecastFn( {
 		name: 'bvh_RaycastAnyHitTraversal',
@@ -30,36 +30,14 @@ export function getRaycastAnyHitFn( bvhData ) {
 
 			}
 		`,
-		// the triangles of the inline records are tested with nothing called per triangle
-		intersectRangeFn: bvhData.inlineTriangles ? wgslTagFn/* wgsl */`
+		intersectRangeFn: wgslTagFn/* wgsl */`
 			fn intersectRangeAnyHit( ray: ${ traversalRayStruct }, offset: u32, count: u32, indexOffset: u32, attributesOffset: u32 ) -> u32 {
 
-				for ( var ti = offset; ti < offset + count; ti = ti + 1u ) {
+				for ( var triIndex = offset; triIndex < offset + count; triIndex = triIndex + 1u ) {
 
-					let base = indexOffset + ti * 3u;
-					let edge1 = bitcast<vec3f>( ${ bvhData.storage.triangles }[ base ].xyz );
-					let edge2 = bitcast<vec3f>( ${ bvhData.storage.triangles }[ base + 1u ].xyz );
-					let a = bitcast<vec3f>( ${ bvhData.storage.triangles }[ base + 2u ].xyz );
+					${ readTriangle( bvhData ) }
 					${ rayTriangleTest( 'ray.origin', 'ray.direction' ) }
 					if ( ${ RAY_TRIANGLE_HIT } && t >= 0.0 && t * ray.distScale < ray.maxDist ) {
-
-						return ${ STOP_TRAVERSAL }u;
-
-					}
-
-				}
-
-				return ${ NOT_INTERSECTED }u;
-
-			}
-		` : wgslTagFn/* wgsl */`
-			fn intersectRangeAnyHit( ray: ${ traversalRayStruct }, offset: u32, count: u32, indexOffset: u32, attributesOffset: u32 ) -> u32 {
-
-				for ( var ti = offset; ti < offset + count; ti = ti + 1u ) {
-
-					let tri = ${ getTriangle }( ti, indexOffset, attributesOffset );
-					let hit = ${ rayTriangleDistance }( ray.origin, ray.direction, tri[ 0 ], tri[ 1 ], tri[ 2 ] );
-					if ( hit.w != 0.0 && hit.x >= 0.0 && hit.x * ray.distScale < ray.maxDist ) {
 
 						return ${ STOP_TRAVERSAL }u;
 

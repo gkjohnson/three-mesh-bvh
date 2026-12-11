@@ -1,8 +1,9 @@
 /** @import { BVHComputeData } from '../BVHComputeData.js' */
 import { float, uint, vec3 } from 'three/tsl';
-import { wgslTagCode, wgslTagFn } from '../nodes/WGSLTagFnNode.js';
+import { wgslTagFn } from '../nodes/WGSLTagFnNode.js';
 import { rayStruct, rayIntersectionResultStruct, bvhNodeStruct } from '../tsl/structs.js';
 import { rayNodeDistance, rayTriangleTest, RAY_TRIANGLE_HIT, toTraversalRay, traversalRayStruct } from './rayShapecastUtils.js';
+import { readTriangle } from './getVertexFn.js';
 
 /**
  * Builds the `raycastFirstHit` shapecast function: traverses the BVH front to back and returns the
@@ -47,26 +48,16 @@ export function getRaycastFirstHitFn( bvhData ) {
 			fn intersectRange( ray: ${ traversalRayStruct }, offset: u32, count: u32, indexOffset: u32, attributesOffset: u32, result: ptr<function, ${ rayIntersectionResultStruct }> ) -> bool {
 
 				var didHit = false;
-				for ( var ti = offset; ti < offset + count; ti = ti + 1u ) {
+				for ( var triIndex = offset; triIndex < offset + count; triIndex = triIndex + 1u ) {
 
-					${ bvhData.inlineTriangles ? wgslTagCode/* wgsl */`
-					let base = indexOffset + ti * 3u;
-					let edge1 = bitcast<vec3f>( ${ bvhData.storage.triangles }[ base ].xyz );
-					let edge2 = bitcast<vec3f>( ${ bvhData.storage.triangles }[ base + 1u ].xyz );
-					let a = bitcast<vec3f>( ${ bvhData.storage.triangles }[ base + 2u ].xyz );
-					` : wgslTagCode/* wgsl */`
-					let tri = ${ getTriangle }( ti, indexOffset, attributesOffset );
-					let edge1 = tri[ 0 ];
-					let edge2 = tri[ 1 ];
-					let a = tri[ 2 ];
-					` }
+					${ readTriangle( bvhData ) }
 					${ rayTriangleTest( 'ray.origin', 'ray.direction' ) }
 					let dist = t * ray.distScale;
 					if ( ${ RAY_TRIANGLE_HIT } && t >= 0.0 && dist < ${ closest } ) {
 
 						${ closest } = dist;
 						${ closestHit } = vec3f( u, v, det );
-						${ closestTriangle } = ti;
+						${ closestTriangle } = triIndex;
 						didHit = true;
 
 					}
@@ -112,15 +103,15 @@ export function getRaycastFirstHitFn( bvhData ) {
 			// derive the result from the closest hit, once the traversal is complete
 			let objectIndex = ${ closestObject };
 			let object = ${ objects }[ objectIndex ];
-			let ti = ${ closestTriangle };
+			let triIndex = ${ closestTriangle };
 			let uvd = ${ closestHit };
-			let tri = ${ getTriangle }( ti, object.indexOffset, object.attributesOffset );
+			let tri = ${ getTriangle }( triIndex, object.indexOffset, object.attributesOffset );
 			result.didHit = true;
 			result.dist = ${ closest };
 			result.side = sign( uvd.z );
 			result.barycoord = vec3f( 1.0 - uvd.x - uvd.y, uvd.x, uvd.y );
 			result.normal = normalize( ( transpose( object.inverseMatrixWorld ) * vec4f( result.side * cross( tri[ 0 ], tri[ 1 ] ), 0.0 ) ).xyz );
-			result.indices = vec4u( ${ getTriangleIndices }( ti, object.indexOffset ), ti );
+			result.indices = vec4u( ${ getTriangleIndices }( triIndex, object.indexOffset ), triIndex );
 			result.objectIndex = objectIndex;
 			return true;
 
