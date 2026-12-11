@@ -288,8 +288,9 @@ async function init() {
 
 	// Random rays against overlapping transformed meshes, some mirrored, before and after the meshes
 	// move. Returns the number of rays that hit, how many disagree with the CPU on the hit or its
-	// distance, and of the hits compared how many disagree on the normal, side, barycoord or indices.
-	window.testSceneRays = async () => {
+	// distance, and of the hits compared how many disagree on the normal, side, barycoord or indices,
+	// with the bits of every result so the two triangle layouts can be compared.
+	window.testSceneRays = async inlineTriangles => {
 
 		const count = 512;
 		const knot = new TorusKnotGeometry( 1, 0.35, 96, 12 );
@@ -318,7 +319,7 @@ async function init() {
 
 		}
 
-		const sceneData = new BVHComputeData( group );
+		const sceneData = new BVHComputeData( group, { inlineTriangles } );
 		await sceneData.update();
 
 		const input = storage( new StorageBufferAttribute( rays, 4 ), 'vec4' ).toReadOnly();
@@ -398,7 +399,7 @@ async function init() {
 
 			}
 
-			return { hits, mismatches, compared, normalMismatches, sideMismatches, barycoordMismatches, indexMismatches };
+			return { hits, mismatches, compared, normalMismatches, sideMismatches, barycoordMismatches, indexMismatches, bits: Array.from( bits ) };
 
 		};
 
@@ -458,14 +459,14 @@ async function init() {
 	// A layout with members smaller than vec4f. Returns every vertex read through getVertex, a
 	// sampleTrianglePoint at each triangle's first corner, the raycast and closest point results and
 	// every position read through getVertexPosition, with the CPU values.
-	window.testGetVertex = async () => {
+	window.testGetVertex = async inlineTriangles => {
 
 		const vertexGeometry = new BoxGeometry();
 		vertexGeometry.clearGroups();
 		const uv1 = vertexGeometry.attributes.uv.clone();
 		uv1.array.forEach( ( v, i, arr ) => arr[ i ] = v + 100 );
 		vertexGeometry.setAttribute( 'uv1', uv1 );
-		const vertexData = new BVHComputeData( new Mesh( vertexGeometry ), { attributes: { uv: 'vec2f', position: 'vec3f', uv1: 'vec2f', normal: 'vec3f' } } );
+		const vertexData = new BVHComputeData( new Mesh( vertexGeometry ), { attributes: { uv: 'vec2f', position: 'vec3f', uv1: 'vec2f', normal: 'vec3f' }, inlineTriangles } );
 		await vertexData.update();
 
 		const { position, uv, normal } = vertexGeometry.attributes;
@@ -595,9 +596,10 @@ async function init() {
 	};
 
 	// An indexed and a non-indexed geometry in one scene, so each object reads its own block of the
-	// geometry buffer. Returns every triangle's positions read through getTriangleIndices, plus a first
-	// hit on each mesh and its indices, with the CPU values.
-	window.testTriangleIndices = async () => {
+	// geometry buffer. Returns every triangle's positions read through getTriangleIndices, how many
+	// differ from the vertex and edges read through getTriangle, plus a first hit on each mesh and its
+	// indices, with the CPU values.
+	window.testTriangleIndices = async inlineTriangles => {
 
 		// without groups each geometry is one bvh root, so each mesh is one object index
 		const indexed = new BoxGeometry();
@@ -607,7 +609,7 @@ async function init() {
 		const triMeshes = [ new Mesh( indexed ), new Mesh( nonIndexed ) ];
 		triMeshes[ 1 ].position.x = 5;
 		triMeshes.forEach( mesh => mesh.updateMatrixWorld( true ) );
-		const triData = new BVHComputeData( triMeshes, { attributes: { position: 'vec3f' } } );
+		const triData = new BVHComputeData( triMeshes, { attributes: { position: 'vec3f' }, inlineTriangles } );
 		await triData.update();
 
 		// both boxes have the same triangle count, so the objects can be read in either order
@@ -615,17 +617,25 @@ async function init() {
 		const triCount = ( indexed.index.count + nonIndexed.attributes.position.count ) / 3;
 		const bits = await readCompute( output => wgslTagFn`
 			fn triangles() -> void {
+				var triangleMismatches = 0u;
 				for ( var t = 0u; t < ${ triCount }u; t ++ ) {
 					let objectIndex = t / ${ objectTriCount }u;
 					let info = &${ triData.storage.objects }[ objectIndex ];
 					let indices = ${ triData.fns.getTriangleIndices }( t % ${ objectTriCount }u, info.indexOffset );
+					var positions: array<vec3f, 3>;
 					for ( var k = 0u; k < 3u; k ++ ) {
 						let p = ${ triData.fns.getVertexPosition }( indices[ k ], info.attributesOffset );
+						positions[ k ] = p;
 						${ output }[ t * 9u + k * 3u + 0u ] = bitcast<u32>( p.x );
 						${ output }[ t * 9u + k * 3u + 1u ] = bitcast<u32>( p.y );
 						${ output }[ t * 9u + k * 3u + 2u ] = bitcast<u32>( p.z );
 					}
+
+					// the corners of the boxes are sums of powers of two, so their edges are exact
+					let tri = ${ triData.fns.getTriangle }( t % ${ objectTriCount }u, info.indexOffset, info.attributesOffset );
+					triangleMismatches += u32( any( tri[ 0 ] != positions[ 1 ] - positions[ 0 ] ) || any( tri[ 1 ] != positions[ 2 ] - positions[ 0 ] ) || any( tri[ 2 ] != positions[ 0 ] ) );
 				}
+				${ output }[ ${ triCount * 9 + 8 }u ] = triangleMismatches;
 				var ray: ${ rayStruct };
 				ray.origin = vec3f( 0.1, 0.1, 5.0 );
 				ray.direction = vec3f( 0.0, 0.0, -1.0 );
@@ -643,7 +653,7 @@ async function init() {
 					${ output }[ base + 3u ] = bitcast<u32>( abs( p.z ) );
 				}
 			}
-		`(), triCount * 9 + 8 );
+		`(), triCount * 9 + 9 );
 
 		const values = new Float32Array( new Uint32Array( bits ).buffer );
 		const toKey = triangle => Array.from( triangle ).join();
@@ -676,10 +686,12 @@ async function init() {
 		} );
 
 		const hits = new Uint32Array( bits ).slice( triCount * 9 );
+		const triangleMismatches = hits[ 8 ];
 		const hitValues = values.slice( triCount * 9 );
 		return {
 			triangles: triangles.sort(),
 			expectedTriangles: expectedTriangles.sort(),
+			triangleMismatches,
 			// distance, indices match getTriangleIndices, |x| and |z| of the hit triangle's first vertex
 			hits: [ hitValues[ 0 ], hits[ 1 ], hitValues[ 2 ], hitValues[ 3 ], hitValues[ 4 ], hits[ 5 ], hitValues[ 6 ], hitValues[ 7 ] ],
 		};

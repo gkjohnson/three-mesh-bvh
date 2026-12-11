@@ -135,9 +135,9 @@ describe.skipIf( ! process.env.BVH_WEBGPU_TESTS )( 'WebGPU shapecast', () => {
 
 	} );
 
-	it( 'matches the distance, normal, side, barycoord and indices of CPU raycasts against overlapping meshes, before and after their transforms update', async () => {
+	it.each( [ false, true ] )( 'matches the distance, normal, side, barycoord and indices of CPU raycasts against overlapping meshes, before and after their transforms update (inlineTriangles: %s)', async inlineTriangles => {
 
-		const { before, after } = await page.evaluate( () => window.testSceneRays() );
+		const { before, after } = await page.evaluate( inline => window.testSceneRays( inline ), inlineTriangles );
 		expect( before.hits ).toBeGreaterThan( 50 );
 		expect( after.hits ).toBeGreaterThan( 50 );
 		for ( const result of [ before, after ] ) {
@@ -151,9 +151,34 @@ describe.skipIf( ! process.env.BVH_WEBGPU_TESTS )( 'WebGPU shapecast', () => {
 
 	} );
 
-	it( 'reads vertices packed without padding through getVertex, getVertexPosition, sampleTrianglePoint and raycasts', async () => {
+	it( 'returns the same first hits with and without "inlineTriangles"', async () => {
 
-		const { values, expected } = await page.evaluate( () => window.testGetVertex() );
+		const indexed = await page.evaluate( () => window.testSceneRays( false ) );
+		const inline = await page.evaluate( () => window.testSceneRays( true ) );
+		for ( const key of [ 'before', 'after' ] ) {
+
+			// A result is its distance, normal, side, barycoord, object and indices. All but the normal
+			// are the same bits: a GPU does not have to round the edges it subtracts for the cross
+			// product as the stored ones are, so the normal can differ in its last bits.
+			const STRIDE = 13;
+			const isNormal = ( value, i ) => i % STRIDE >= 1 && i % STRIDE <= 3;
+			const indexedBits = new Uint32Array( indexed[ key ].bits );
+			const inlineBits = new Uint32Array( inline[ key ].bits );
+			expect( inlineBits.filter( ( ...args ) => ! isNormal( ...args ) ) ).toEqual( indexedBits.filter( ( ...args ) => ! isNormal( ...args ) ) );
+
+			const indexedNormals = new Float32Array( indexedBits.buffer ).filter( isNormal );
+			const inlineNormals = new Float32Array( inlineBits.buffer ).filter( isNormal );
+			expect( Math.max( ...indexedNormals.map( ( value, i ) => Math.abs( value - inlineNormals[ i ] ) ) ) ).toBeLessThan( 1e-6 );
+
+		}
+
+		expect( errors ).toEqual( [] );
+
+	} );
+
+	it.each( [ false, true ] )( 'reads vertices packed without padding through getVertex, getVertexPosition, sampleTrianglePoint, raycasts and the closest point (inlineTriangles: %s)', async inlineTriangles => {
+
+		const { values, expected } = await page.evaluate( inline => window.testGetVertex( inline ), inlineTriangles );
 		expect( values ).toEqual( expected );
 		expect( errors ).toEqual( [] );
 
@@ -187,10 +212,11 @@ describe.skipIf( ! process.env.BVH_WEBGPU_TESTS )( 'WebGPU shapecast', () => {
 
 	} );
 
-	it( 'reads the triangles of an indexed and a non-indexed geometry in one scene through getTriangleIndices', async () => {
+	it.each( [ false, true ] )( 'reads the triangles of an indexed and a non-indexed geometry in one scene through getTriangleIndices and getTriangle (inlineTriangles: %s)', async inlineTriangles => {
 
-		const { triangles, expectedTriangles, hits } = await page.evaluate( () => window.testTriangleIndices() );
+		const { triangles, expectedTriangles, triangleMismatches, hits } = await page.evaluate( inline => window.testTriangleIndices( inline ), inlineTriangles );
 		expect( triangles ).toEqual( expectedTriangles );
+		expect( triangleMismatches ).toBe( 0 );
 
 		// the unit box's front face is at z = 0.5, the size 2 box's at z = 1
 		const [ distA, matchA, xA, zA, distB, matchB, xB, zB ] = hits;
