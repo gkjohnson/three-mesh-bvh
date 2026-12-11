@@ -431,7 +431,8 @@ async function init() {
 	// Random points against overlapping meshes that are rotated, scaled, mirrored and, for the last
 	// two, lightly and strongly sheared, with the mesh "flattened" scaled to zero on an axis if given.
 	// Returns how many closest point distances disagree with the nearest of every triangle on the CPU,
-	// of the points compared how many disagree, and how many points are nearest to each mesh.
+	// of the points compared how many disagree, of the results with one nearest triangle how many
+	// disagree on the barycoord, normal, side or indices, and how many points are nearest to each mesh.
 	window.testScenePoints = async ( inlineTriangles, flattened = - 1 ) => {
 
 		const count = 256;
@@ -457,8 +458,8 @@ async function init() {
 		await sceneData.update();
 
 		const input = storage( new StorageBufferAttribute( points, 4 ), 'vec4' ).toReadOnly();
-		const STRIDE = 4;
-		const bits = await readCompute( output => wgslTagFn`
+		const STRIDE = 16;
+		const bits = new Uint32Array( await readCompute( output => wgslTagFn`
 			fn scenePoints() -> void {
 				for ( var i = 0u; i < ${ count }u; i ++ ) {
 					var result: ${ pointQueryResultStruct };
@@ -467,19 +468,28 @@ async function init() {
 					${ output }[ base ] = bitcast<u32>( select( -1.0, result.distanceSq, found ) );
 					for ( var j = 0u; j < 3u; j ++ ) {
 						${ output }[ base + 1u + j ] = bitcast<u32>( result.closestPoint[ j ] );
+						${ output }[ base + 4u + j ] = bitcast<u32>( result.barycoord[ j ] );
+						${ output }[ base + 7u + j ] = bitcast<u32>( result.faceNormal[ j ] );
+					}
+					${ output }[ base + 10u ] = bitcast<u32>( result.side );
+					${ output }[ base + 11u ] = result.objectIndex;
+					for ( var j = 0u; j < 4u; j ++ ) {
+						${ output }[ base + 12u + j ] = result.faceIndices[ j ];
 					}
 				}
 			}
-		`(), count * STRIDE );
+		`(), count * STRIDE ) );
+		const objectIndices = group.children.map( mesh => sceneData.getObjectInfo( mesh ).objectIndex );
 		sceneData.dispose();
 
 		// every triangle in world space
 		const faceCount = knot.index.count / 3;
+		const faceIndices = faceIndex => [ 0, 1, 2 ].map( j => knot.index.getX( faceIndex * 3 + j ) );
 		const triangles = group.children.flatMap( mesh => {
 
 			return Array.from( { length: faceCount }, ( _, faceIndex ) => {
 
-				const triangle = new Triangle().setFromAttributeAndIndices( knot.attributes.position, ...[ 0, 1, 2 ].map( j => knot.index.getX( faceIndex * 3 + j ) ) );
+				const triangle = new Triangle().setFromAttributeAndIndices( knot.attributes.position, ...faceIndices( faceIndex ) );
 				triangle.a.applyMatrix4( mesh.matrixWorld );
 				triangle.b.applyMatrix4( mesh.matrixWorld );
 				triangle.c.applyMatrix4( mesh.matrixWorld );
@@ -492,10 +502,14 @@ async function init() {
 		// The distances are up to ~8 and measure within 1e-6 of the CPU here, and the points within
 		// 1e-5. A triangle within TIE_DISTANCE of the nearest can be the nearest on the GPU.
 		const DISTANCE_TOLERANCE = 1e-5, POINT_TOLERANCE = 1e-4, TIE_DISTANCE = 1e-5;
-		const values = new Float32Array( new Uint32Array( bits ).buffer );
+
+		// the barycoords measure within 2e-5 of the CPU on triangles ~0.1 wide, and the normals within 2e-6
+		const BARYCOORD_TOLERANCE = 1e-3, NORMAL_TOLERANCE = 1e-4;
+		const values = new Float32Array( bits.buffer );
 		const point = new Vector3();
 		const nearestCounts = group.children.map( () => 0 );
 		let distanceMismatches = 0, compared = 0, pointMismatches = 0;
+		let triangleCompared = 0, barycoordMismatches = 0, normalMismatches = 0, sideMismatches = 0, indexMismatches = 0;
 		for ( let i = 0; i < count; i ++ ) {
 
 			point.fromArray( points, i * 4 );
@@ -514,9 +528,26 @@ async function init() {
 			compared ++;
 			pointMismatches += ! ( closestPoints[ nearest ].distanceTo( new Vector3().fromArray( values, base + 1 ) ) <= POINT_TOLERANCE );
 
+			// The rest of a result is of its triangle, which is not compared where another is as near:
+			// on the edges and corners the triangles share.
+			if ( distances.some( ( distance, j ) => j !== nearest && distance - distances[ nearest ] < TIE_DISTANCE ) ) continue;
+
+			// the normal is of the triangle in world space, and "side" is 1 for a point in front of it
+			const triangle = triangles[ nearest ];
+			const faceIndex = nearest % faceCount;
+			const barycoord = triangle.getBarycoord( closestPoints[ nearest ], new Vector3() );
+			const normal = triangle.getNormal( new Vector3() );
+			const side = Math.sign( normal.dot( point.clone().sub( closestPoints[ nearest ] ) ) );
+
+			triangleCompared ++;
+			barycoordMismatches += ! ( barycoord.distanceTo( new Vector3().fromArray( values, base + 4 ) ) <= BARYCOORD_TOLERANCE );
+			normalMismatches += ! ( normal.distanceTo( new Vector3().fromArray( values, base + 7 ) ) <= NORMAL_TOLERANCE );
+			sideMismatches += values[ base + 10 ] !== side;
+			indexMismatches += [ objectIndices[ Math.floor( nearest / faceCount ) ], ...faceIndices( faceIndex ), faceIndex ].some( ( index, j ) => index !== bits[ base + 11 + j ] );
+
 		}
 
-		return { count, distanceMismatches, compared, pointMismatches, nearestCounts };
+		return { count, distanceMismatches, compared, pointMismatches, triangleCompared, barycoordMismatches, normalMismatches, sideMismatches, indexMismatches, nearestCounts };
 
 	};
 

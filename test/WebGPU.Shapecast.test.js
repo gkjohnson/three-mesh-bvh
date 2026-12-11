@@ -115,11 +115,12 @@ describe.skipIf( ! process.env.BVH_WEBGPU_TESTS )( 'WebGPU shapecast', () => {
 
 	} );
 
-	it.each( [ false, true ] )( 'matches the distance and the point of the CPU closest point to rotated, scaled, mirrored and sheared meshes (inlineTriangles: %s)', async inlineTriangles => {
+	it.each( [ false, true ] )( 'matches the distance, point, barycoord, normal, side and indices of the CPU closest point to rotated, scaled, mirrored and sheared meshes (inlineTriangles: %s)', async inlineTriangles => {
 
 		const result = await page.evaluate( inline => window.testScenePoints( inline ), inlineTriangles );
 		expect( result.compared ).toBeGreaterThan( 200 );
-		expect( result ).toMatchObject( { distanceMismatches: 0, pointMismatches: 0 } );
+		expect( result.triangleCompared ).toBeGreaterThan( 100 );
+		expect( result ).toMatchObject( { distanceMismatches: 0, pointMismatches: 0, barycoordMismatches: 0, normalMismatches: 0, sideMismatches: 0, indexMismatches: 0 } );
 		expect( errors ).toEqual( [] );
 
 	} );
