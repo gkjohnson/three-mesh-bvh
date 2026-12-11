@@ -1,6 +1,7 @@
 /** @import { FunctionNode } from 'three/tsl'; */
 import { wgslTagFn } from '../nodes/WGSLTagFnNode.js';
 import { rayIntersectionResultStruct, rayStruct } from './structs.js';
+import { rayTriangleDistance } from '../shapecastFns/rayShapecastUtils.js';
 
 /**
  * WGSL function node that finds the closest point on a triangle to `p` and returns the barycoord.
@@ -9,6 +10,8 @@ import { rayIntersectionResultStruct, rayStruct } from './structs.js';
  */
 export const closestPointToTriangle = wgslTagFn/* wgsl */`
 	// fn
+	// Voronoi region tests from Ericson's "Real-Time Collision Detection" (section 5.1.5), matching
+	// Triangle.closestPointToPoint.
 	fn closestPointToTriangle(
 		p: vec3f,
 		v0: vec3f,
@@ -16,41 +19,71 @@ export const closestPointToTriangle = wgslTagFn/* wgsl */`
 		v2: vec3f
 	) -> vec3f {
 
-		let v10 = v1 - v0;
-		let v21 = v2 - v1;
-		let v02 = v0 - v2;
-		let p0 = p - v0;
-		let p1 = p - v1;
-		let p2 = p - v2;
+		let ab = v1 - v0;
+		let ac = v2 - v0;
 
-		let nor = cross( v10, v02 );
-		let q = cross( nor, p0 );
-		let d = 1.0 / dot( nor, nor );
-		var u = d * dot( q, v02 );
-		var v = d * dot( q, v10 );
-		var w = 1.0 - u - v;
+		// vertex region of v0
+		let ap = p - v0;
+		let d1 = dot( ab, ap );
+		let d2 = dot( ac, ap );
+		if ( d1 <= 0.0 && d2 <= 0.0 ) {
 
-		if ( u < 0.0 ) {
-
-			w = clamp( dot( p2, v02 ) / dot( v02, v02 ), 0.0, 1.0 );
-			u = 0.0;
-			v = 1.0 - w;
-
-		} else if ( v < 0.0 ) {
-
-			u = clamp( dot( p0, v10 ) / dot( v10, v10 ), 0.0, 1.0 );
-			v = 0.0;
-			w = 1.0 - u;
-
-		} else if ( w < 0.0 ) {
-
-			v = clamp( dot( p1, v21 ) / dot( v21, v21 ), 0.0, 1.0 );
-			w = 0.0;
-			u = 1.0 - v;
+			return vec3f( 1.0, 0.0, 0.0 );
 
 		}
 
-		return vec3f( w, u, v );
+		// vertex region of v1
+		let bp = p - v1;
+		let d3 = dot( ab, bp );
+		let d4 = dot( ac, bp );
+		if ( d3 >= 0.0 && d4 <= d3 ) {
+
+			return vec3f( 0.0, 1.0, 0.0 );
+
+		}
+
+		// edge region of v0 - v1
+		let vc = d1 * d4 - d3 * d2;
+		if ( vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 ) {
+
+			let v = d1 / ( d1 - d3 );
+			return vec3f( 1.0 - v, v, 0.0 );
+
+		}
+
+		// vertex region of v2
+		let cp = p - v2;
+		let d5 = dot( ab, cp );
+		let d6 = dot( ac, cp );
+		if ( d6 >= 0.0 && d5 <= d6 ) {
+
+			return vec3f( 0.0, 0.0, 1.0 );
+
+		}
+
+		// edge region of v0 - v2
+		let vb = d5 * d2 - d1 * d6;
+		if ( vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 ) {
+
+			let w = d2 / ( d2 - d6 );
+			return vec3f( 1.0 - w, 0.0, w );
+
+		}
+
+		// edge region of v1 - v2
+		let va = d3 * d6 - d5 * d4;
+		if ( va <= 0.0 && ( d4 - d3 ) >= 0.0 && ( d5 - d6 ) >= 0.0 ) {
+
+			let w = ( d4 - d3 ) / ( ( d4 - d3 ) + ( d5 - d6 ) );
+			return vec3f( 0.0, 1.0 - w, w );
+
+		}
+
+		// face region
+		let denom = 1.0 / ( va + vb + vc );
+		let v = vb * denom;
+		let w = vc * denom;
+		return vec3f( 1.0 - v - w, v, w );
 
 	}
 `;
@@ -66,54 +99,21 @@ export const intersectRayTriangle = wgslTagFn/* wgsl */ `
 	// fn
 	fn intersectRayTriangle( ray: ${ rayStruct }, a: vec3f, b: vec3f, c: vec3f, threshold: f32 ) -> ${ rayIntersectionResultStruct } {
 
-		const DET_EPSILON = 1e-15;
-
 		var result: ${ rayIntersectionResultStruct };
 		result.didHit = false;
 
-		let edge1 = b - a;
-		let edge2 = c - a;
-		let n = cross( edge1, edge2 );
-
-		let det = - dot( ray.direction, n );
-		if ( abs( det ) < DET_EPSILON ) {
-
-			return result;
-
-		}
-
-		let invdet = 1.0 / det;
-
-		let AO = ray.origin - a;
-		let DAO = cross( AO, ray.direction );
-
-		let u = dot( edge2, DAO ) * invdet;
-		if ( u < 0.0 || u > 1.0 ) {
-
-			return result;
-
-		}
-
-		let v = - dot( edge1, DAO ) * invdet;
-		if ( v < 0.0 || u + v > 1.0 ) {
-
-			return result;
-
-		}
-
-		let t = dot( AO, n ) * invdet;
-		let w = 1.0 - u - v;
-		if ( t < threshold ) {
+		let hit = ${ rayTriangleDistance }( ray.origin, ray.direction, b - a, c - a, a );
+		if ( hit.w == 0.0 || hit.x < threshold ) {
 
 			return result;
 
 		}
 
 		result.didHit = true;
-		result.barycoord = vec3f( w, u, v );
-		result.dist = t;
-		result.side = sign( det );
-		result.normal = result.side * normalize( n );
+		result.barycoord = vec3f( 1.0 - hit.y - hit.z, hit.y, hit.z );
+		result.dist = hit.x;
+		result.side = sign( hit.w );
+		result.normal = result.side * normalize( cross( b - a, c - a ) );
 
 		return result;
 

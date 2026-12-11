@@ -1,8 +1,9 @@
 /** @import { BVHComputeData } from '../BVHComputeData.js' */
-import { mat4 } from 'three/tsl';
+import { mat4, vec3 } from 'three/tsl';
 import { wgslTagFn } from '../nodes/WGSLTagFnNode.js';
-import { bvhNodeStruct, bvhNodeBoundsStruct, pointQueryResultStruct } from '../tsl/structs.js';
+import { bvhNodeStruct, pointQueryResultStruct } from '../tsl/structs.js';
 import { closestPointToTriangle } from '../tsl/fns.js';
+import { FLT_MAX } from './rayShapecastUtils.js';
 
 /**
  * Builds the `closestPointToPoint` shapecast function: finds the closest point on any triangle in
@@ -18,71 +19,44 @@ export function getClosestPointToPointFn( bvhData ) {
 	const { objects } = bvhData.storage;
 	const { getTriangleIndices, getVertexPosition } = bvhData.fns;
 
+	// The matrix of the object being traversed and the point in world space, for the triangles. The
+	// nodes of an object are tested in its local space, where the squared distance of a point to a box
+	// in world space is at least its squared gaps to the box per axis weighted by "metric".
 	const scratchToWorldMat = mat4().toVar( 'bvh_toWorldMat' );
+	const worldPoint = vec3().toVar( 'bvh_cppPoint' );
+	const metric = vec3().toVar( 'bvh_cppMetric' );
 
-	return bvhData.getShapecastFn( {
-		name: 'bvh_ClosestPointToPoint',
+	const traversal = bvhData.getShapecastFn( {
+		name: 'bvh_ClosestPointToPointTraversal',
 		shapeStruct: 'vec3f',
 		resultStruct: pointQueryResultStruct,
 
-		boundsOrderFn: wgslTagFn/* wgsl */`
-			fn cppBoundsOrder( shape: vec3f, splitAxis: u32, node: ${ bvhNodeStruct } ) -> bool {
+		nodeDistanceFn: wgslTagFn/* wgsl */`
+			fn cppNodeDistance( point: vec3f, node: ${ bvhNodeStruct }, result: ptr<function, ${ pointQueryResultStruct }> ) -> vec4f {
 
-				let toWorld = ${ scratchToWorldMat };
-				let absX = abs( toWorld[ 0 ].xyz );
-				let absY = abs( toWorld[ 1 ].xyz );
-				let absZ = abs( toWorld[ 2 ].xyz );
+				// decodes the bounds as "bvh_childBounds" of "getShapecastFn.js" does, inline as calling it is slower
+				const SHIFTS = vec4u( 0u, 8u, 16u, 24u );
+				let exponents = ( vec3u( node.exponents ) >> vec3u( 0u, 8u, 16u ) ) & vec3u( 0xffu );
+				let scale = bitcast<vec3f>( exponents << vec3u( 23u ) );
 
-				// squared distance from the point to each child's bounds in world space
-				let lMin = vec3f( node.leftBounds.min[ 0 ], node.leftBounds.min[ 1 ], node.leftBounds.min[ 2 ] );
-				let lMax = vec3f( node.leftBounds.max[ 0 ], node.leftBounds.max[ 1 ], node.leftBounds.max[ 2 ] );
-				let lHalf = ( lMax - lMin ) * 0.5;
-				let lCenter = ( toWorld * vec4f( ( lMin + lMax ) * 0.5, 1.0 ) ).xyz;
-				let lExtent = absX * lHalf.x + absY * lHalf.y + absZ * lHalf.z;
-				let lDelta = shape - clamp( shape, lCenter - lExtent, lCenter + lExtent );
+				// the gap between the point and the four children on each axis
+				let minX = vec4f( ( vec4u( node.bounds[ 0 ] ) >> SHIFTS ) & vec4u( 0xffu ) );
+				let minY = vec4f( ( vec4u( node.bounds[ 1 ] ) >> SHIFTS ) & vec4u( 0xffu ) );
+				let minZ = vec4f( ( vec4u( node.bounds[ 2 ] ) >> SHIFTS ) & vec4u( 0xffu ) );
+				let maxX = vec4f( ( vec4u( node.bounds[ 3 ] ) >> SHIFTS ) & vec4u( 0xffu ) );
+				let maxY = vec4f( ( vec4u( node.bounds[ 4 ] ) >> SHIFTS ) & vec4u( 0xffu ) );
+				let maxZ = vec4f( ( vec4u( node.bounds[ 5 ] ) >> SHIFTS ) & vec4u( 0xffu ) );
+				let nodePoint = point - node.origin;
+				let dx = max( max( minX * scale.x - nodePoint.x, nodePoint.x - maxX * scale.x ), vec4f( 0.0 ) );
+				let dy = max( max( minY * scale.y - nodePoint.y, nodePoint.y - maxY * scale.y ), vec4f( 0.0 ) );
+				let dz = max( max( minZ * scale.z - nodePoint.z, nodePoint.z - maxZ * scale.z ), vec4f( 0.0 ) );
 
-				let rMin = vec3f( node.rightBounds.min[ 0 ], node.rightBounds.min[ 1 ], node.rightBounds.min[ 2 ] );
-				let rMax = vec3f( node.rightBounds.max[ 0 ], node.rightBounds.max[ 1 ], node.rightBounds.max[ 2 ] );
-				let rHalf = ( rMax - rMin ) * 0.5;
-				let rCenter = ( toWorld * vec4f( ( rMin + rMax ) * 0.5, 1.0 ) ).xyz;
-				let rExtent = absX * rHalf.x + absY * rHalf.y + absZ * rHalf.z;
-				let rDelta = shape - clamp( shape, rCenter - rExtent, rCenter + rExtent );
+				let axisWeights = ${ metric };
+				let distanceSq = axisWeights.x * dx * dx + axisWeights.y * dy * dy + axisWeights.z * dz * dz;
 
-				// the nearer child is traversed first
-				return dot( lDelta, lDelta ) <= dot( rDelta, rDelta );
-
-			}
-		`,
-
-		intersectsBoundsFn: wgslTagFn/* wgsl */`
-			fn cppIntersectsBounds( shape: vec3f, bounds: ${ bvhNodeBoundsStruct }, result: ptr<function, ${ pointQueryResultStruct }> ) -> u32 {
-
-				// return 1u;
-				// we need to check this no matter what if the result has not been found yet
-				if ( ! result.found ) {
-
-					return 1u;
-
-				}
-
-				let toWorld = ${ scratchToWorldMat };
-
-				// transform to world space
-				let bMin = vec3f( bounds.min[ 0 ], bounds.min[ 1 ], bounds.min[ 2 ] );
-				let bMax = vec3f( bounds.max[ 0 ], bounds.max[ 1 ], bounds.max[ 2 ] );
-				let center = ( bMin + bMax ) * 0.5;
-				let halfExtent = ( bMax - bMin ) * 0.5;
-				let worldCenter = ( toWorld * vec4f( center, 1.0 ) ).xyz;
-				let worldHalfExtent =
-					abs( toWorld[ 0 ].xyz ) * halfExtent.x +
-				    abs( toWorld[ 1 ].xyz ) * halfExtent.y +
-				    abs( toWorld[ 2 ].xyz ) * halfExtent.z;
-				let worldMin = worldCenter - worldHalfExtent;
-				let worldMax = worldCenter + worldHalfExtent;
-
-				// intersect if the distance to the bounds is not bigger than the already found
-				let d = shape - clamp( shape, worldMin, worldMax );
-				return select( 0u, 1u, dot( d, d ) < result.distanceSq );
+				// skip the unused children and the bounds farther than the closest point so far
+				let limit = select( ${ FLT_MAX }, result.distanceSq, result.found );
+				return select( distanceSq, vec4f( - 1.0 ), ( minX > maxX ) | ( distanceSq >= vec4f( limit ) ) );
 
 			}
 		`,
@@ -93,6 +67,8 @@ export function getClosestPointToPointFn( bvhData ) {
 				var didHit = false;
 				let toWorld = ${ scratchToWorldMat };
 
+				// the triangles are tested in world space, so against the point of the query rather than "shape"
+				let point = ${ worldPoint };
 				for ( var i = offset; i < offset + count; i ++ ) {
 
 					// transform the triangle to world space
@@ -101,9 +77,9 @@ export function getClosestPointToPointFn( bvhData ) {
 					let b = ( toWorld * vec4f( ${ getVertexPosition }( indices.y, attributesOffset ), 1.0 ) ).xyz;
 					let c = ( toWorld * vec4f( ${ getVertexPosition }( indices.z, attributesOffset ), 1.0 ) ).xyz;
 
-					let barycoord = ${ closestPointToTriangle }( shape, a, b, c );
+					let barycoord = ${ closestPointToTriangle }( point, a, b, c );
 					let closestPoint = barycoord.x * a + barycoord.y * b + barycoord.z * c;
-					let delta = shape - closestPoint;
+					let delta = point - closestPoint;
 					let distSq = dot( delta, delta );
 
 					// copy the content over
@@ -130,25 +106,47 @@ export function getClosestPointToPointFn( bvhData ) {
 		`,
 
 		resetShapeFn: wgslTagFn/* wgsl */`
-				fn cppResetShape( objectIndex: u32 ) -> void {
+			fn cppResetShape( objectIndex: u32 ) -> void {
 
-					// node bounds are transformed by "toWorld" during the bounds tests. Only the
-					// object-local BLAS bounds need the object's world matrix - the top-level bounds
-					// are already in world space - so restore identity before top-level traversal resumes.
-					${ scratchToWorldMat } = mat4x4f(
-						1.0, 0.0, 0.0, 0.0,
-						0.0, 1.0, 0.0, 0.0,
-						0.0, 0.0, 1.0, 0.0,
-						0.0, 0.0, 0.0, 1.0
-					);
+				// the top-level bounds are in world space
+				${ metric } = vec3f( 1.0 );
 
-				}
-			`,
+			}
+		`,
 
 		transformShapeFn: wgslTagFn/* wgsl */`
 			fn cppTransformShape( shape: ptr<function, vec3f>, objectIndex: u32 ) -> bool {
 
-				${ scratchToWorldMat } = ${ objects }[ objectIndex ].matrixWorld;
+				let toWorld = ${ objects }[ objectIndex ].matrixWorld;
+				let toLocal = ${ objects }[ objectIndex ].inverseMatrixWorld;
+				${ scratchToWorldMat } = toWorld;
+				*shape = ( toLocal * vec4f( *shape, 1.0 ) ).xyz;
+
+				// three.js gives the inverse of a singular matrix as zeros, which leaves no local point to
+				// test the nodes of the object against, so none of them are skipped
+				if ( toLocal[ 3 ].w == 0.0 ) {
+
+					${ metric } = vec3f( 0.0 );
+					return true;
+
+				}
+
+				// The squared length of a local offset in world space is at least its squared components
+				// weighted by the diagonal of the Gram matrix less the other terms of each row. This is
+				// exact without a shear.
+				let x = toWorld[ 0 ].xyz;
+				let y = toWorld[ 1 ].xyz;
+				let z = toWorld[ 2 ].xyz;
+				let lengthSq = vec3f( dot( x, x ), dot( y, y ), dot( z, z ) );
+				let skew = abs( vec3f( dot( x, y ), dot( x, z ), dot( y, z ) ) );
+				let diagonal = lengthSq - vec3f( skew.x + skew.y, skew.x + skew.z, skew.y + skew.z );
+
+				// It is also at least its squared length times "isotropic", a lower bound of the smallest
+				// eigenvalue of the Gram matrix, which takes over where a strong shear leaves the diagonal below it.
+				let det = dot( x, cross( y, z ) );
+				let trace = lengthSq.x + lengthSq.y + lengthSq.z;
+				let isotropic = 4.0 * det * det / ( trace * trace );
+				${ metric } = select( vec3f( isotropic ), diagonal, all( diagonal >= vec3f( isotropic ) ) );
 				return true;
 
 			}
@@ -162,5 +160,19 @@ export function getClosestPointToPointFn( bvhData ) {
 			}
 		`,
 	} );
+
+	const fn = wgslTagFn/* wgsl */`
+		fn bvh_ClosestPointToPoint( point: vec3f, result: ptr<function, ${ pointQueryResultStruct }> ) -> bool {
+
+			${ worldPoint } = point;
+			${ metric } = vec3f( 1.0 );
+			return ${ traversal }( point, result );
+
+		}
+	`;
+
+	fn.outputType = pointQueryResultStruct;
+	fn.functionName = 'bvh_ClosestPointToPoint';
+	return fn;
 
 }

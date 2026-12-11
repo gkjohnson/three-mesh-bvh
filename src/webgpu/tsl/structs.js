@@ -1,4 +1,5 @@
 import { StructTypeNode } from 'three/webgpu';
+import { GPU_BYTES_PER_NODE } from '../utils/packBVHBufferUtils.js';
 
 export const bvhNodeBoundsStruct = new StructTypeNode( {
 	min: 'array<f32, 3>',
@@ -6,17 +7,22 @@ export const bvhNodeBoundsStruct = new StructTypeNode( {
 }, 'BVHBoundingBox' );
 bvhNodeBoundsStruct.getLength = () => 6;
 
-// an internal node stores the bounds of both its children so they are tested where the parent is
-// fetched. A leaf's bounds live in its parent and its own bounds fields are unused.
+// A node is four wide and stores the bounds of its children, so they are tested where the node is
+// fetched, as in "Efficient Incoherent Ray Traversal on GPUs Through Compressed Wide BVHs" by Ylitie
+// et al. The bounds are quantized to 8 bits per axis: a child spans "origin + bounds * 2 ^ exponent",
+// where "origin" is the minimum of the bounds of the children and "exponents" holds the biased
+// exponent of each axis. "bounds" holds one side of the four children per word, the minimums on x, y
+// and z and then the maximums, and an unused child has a minimum above its maximum. A child is 16
+// bits of "childHigh" above a word of "childLow": 2 bits of kind, then its node index, its first
+// triangle and triangle count, or its BLAS entry node and object index.
 export const bvhNodeStruct = new StructTypeNode( {
-	leftBounds: 'BVHBoundingBox',
-	rightBounds: 'BVHBoundingBox',
-	rightChildOrTriangleOffset: 'uint',
-	splitAxisOrTriangleCount: 'uint',
-	_alignment0: 'uint',
-	_alignment1: 'uint',
+	origin: 'vec3f',
+	exponents: 'uint',
+	bounds: 'array<u32, 6>',
+	childLow: 'array<u32, 4>',
+	childHigh: 'array<u32, 2>',
 }, 'BVHNode' );
-bvhNodeStruct.getLength = () => 2 * bvhNodeBoundsStruct.getLength() + 4;
+bvhNodeStruct.getLength = () => GPU_BYTES_PER_NODE / 4;
 
 // "indexOffset" and "attributesOffset" are where the object's geometry index and vertex attributes
 // start in the geometry buffer, in 32-bit words. Triangle and vertex indices are relative to them.

@@ -1,5 +1,6 @@
 import puppeteer from 'puppeteer';
 import { createServer } from 'vite';
+import { Triangle, Vector3 } from 'three';
 
 // Opt in with BVH_WEBGPU_TESTS=1 npm test -- test/WebGPU.Shapecast.test.js.
 // These tests require a real hardware adapter, with no software fallback.
@@ -94,9 +95,111 @@ describe.skipIf( ! process.env.BVH_WEBGPU_TESTS )( 'WebGPU shapecast', () => {
 
 	} );
 
-	it( 'reads vertices packed without padding through getVertex, getVertexPosition, sampleTrianglePoint and raycasts', async () => {
+	it( 'hits with direction components too small for the quantized node step', async () => {
 
-		const { values, expected } = await page.evaluate( () => window.testGetVertex() );
+		const result = await page.evaluate( () => window.testTinyDirectionRays() );
+		expect( result ).toEqual( [ 450, 450, 450, 450, 450 ] );
+		expect( errors ).toEqual( [] );
+
+	} );
+
+	it.each( [
+		[ false, 0 ], [ false, 4096 ], [ true, 0 ], [ true, 4096 ],
+	] )( 'matches CPU raycasts for axis-parallel rays that start on, just inside and just outside the bounds of nodes (inlineTriangles: %s, offset: %i)', async ( inlineTriangles, offset ) => {
+
+		const result = await page.evaluate( ( ...args ) => window.testAxisParallelRays( ...args ), inlineTriangles, offset );
+		expect( result.hits ).toBeGreaterThan( result.count / 4 );
+		expect( result.hits ).toBeLessThan( result.count );
+		expect( result ).toMatchObject( { firstHitMismatches: 0, anyHitMismatches: 0 } );
+		expect( errors ).toEqual( [] );
+
+	} );
+
+	it( 'matches the distance and the point of the CPU closest point to rotated, scaled, mirrored and sheared meshes', async () => {
+
+		const result = await page.evaluate( () => window.testScenePoints( false ) );
+		expect( result.compared ).toBeGreaterThan( 200 );
+		expect( result ).toMatchObject( { distanceMismatches: 0, pointMismatches: 0 } );
+		expect( errors ).toEqual( [] );
+
+	} );
+
+	it( 'finds the closest point among meshes when one is flattened by a scale of zero, whose matrix has no inverse', async () => {
+
+		// the flattened mesh is the nearest to some of the points, and is traversed for the others
+		const result = await page.evaluate( () => window.testScenePoints( false, 4 ) );
+		expect( result.nearestCounts[ 4 ] ).toBeGreaterThan( 5 );
+		expect( result.compared ).toBeGreaterThan( 200 );
+		expect( result ).toMatchObject( { distanceMismatches: 0, pointMismatches: 0 } );
+		expect( errors ).toEqual( [] );
+
+	} );
+
+	it( 'finds the same hits with boundsDistanceFn as with intersectsBoundsFn, testing fewer bounds.', async () => {
+
+		const { distance, intersects } = await page.evaluate( () => window.testBoundsDistance() );
+		expect( distance.distances.filter( dist => dist >= 0 ).length ).toBeGreaterThan( 20 );
+		expect( distance.distances ).toEqual( intersects.distances );
+
+		// the nearest bounds are traversed first, so more of the others are beyond the closest hit
+		expect( distance.boundsTests ).toBeLessThan( intersects.boundsTests );
+		expect( errors ).toEqual( [] );
+
+	} );
+
+	it( 'does not traverse the unused children of a node too small for the precision of the ray distance.', async () => {
+
+		// the root of the TLAS and of the mesh, and its one leaf
+		const result = await page.evaluate( () => window.testTinyNodeRay() );
+		expect( result ).toEqual( [ 2, 1 ] );
+		expect( errors ).toEqual( [] );
+
+	} );
+
+	it.each( [ false, true ] )( 'matches the distance, normal, side, barycoord and indices of CPU raycasts against overlapping meshes, before and after their transforms update (inlineTriangles: %s)', async inlineTriangles => {
+
+		const { before, after } = await page.evaluate( inline => window.testSceneRays( inline ), inlineTriangles );
+		expect( before.hits ).toBeGreaterThan( 50 );
+		expect( after.hits ).toBeGreaterThan( 50 );
+		for ( const result of [ before, after ] ) {
+
+			expect( result.compared ).toBeGreaterThan( 50 );
+			expect( result ).toMatchObject( { mismatches: 0, normalMismatches: 0, sideMismatches: 0, barycoordMismatches: 0, indexMismatches: 0 } );
+
+		}
+
+		expect( errors ).toEqual( [] );
+
+	} );
+
+	it( 'returns the same first hits with and without "inlineTriangles"', async () => {
+
+		const indexed = await page.evaluate( () => window.testSceneRays( false ) );
+		const inline = await page.evaluate( () => window.testSceneRays( true ) );
+		for ( const key of [ 'before', 'after' ] ) {
+
+			// A result is its distance, normal, side, barycoord, object and indices. All but the normal
+			// are the same bits: a GPU does not have to round the edges it subtracts for the cross
+			// product as the stored ones are, so the normal can differ in its last bits.
+			const STRIDE = 13;
+			const isNormal = ( value, i ) => i % STRIDE >= 1 && i % STRIDE <= 3;
+			const indexedBits = new Uint32Array( indexed[ key ].bits );
+			const inlineBits = new Uint32Array( inline[ key ].bits );
+			expect( inlineBits.filter( ( ...args ) => ! isNormal( ...args ) ) ).toEqual( indexedBits.filter( ( ...args ) => ! isNormal( ...args ) ) );
+
+			const indexedNormals = new Float32Array( indexedBits.buffer ).filter( isNormal );
+			const inlineNormals = new Float32Array( inlineBits.buffer ).filter( isNormal );
+			expect( Math.max( ...indexedNormals.map( ( value, i ) => Math.abs( value - inlineNormals[ i ] ) ) ) ).toBeLessThan( 1e-6 );
+
+		}
+
+		expect( errors ).toEqual( [] );
+
+	} );
+
+	it.each( [ false, true ] )( 'reads vertices packed without padding through getVertex, getVertexPosition, sampleTrianglePoint, raycasts and the closest point (inlineTriangles: %s)', async inlineTriangles => {
+
+		const { values, expected } = await page.evaluate( inline => window.testGetVertex( inline ), inlineTriangles );
 		expect( values ).toEqual( expected );
 		expect( errors ).toEqual( [] );
 
@@ -130,16 +233,47 @@ describe.skipIf( ! process.env.BVH_WEBGPU_TESTS )( 'WebGPU shapecast', () => {
 
 	} );
 
-	it( 'reads the triangles of an indexed and a non-indexed geometry in one scene through getTriangleIndices', async () => {
+	it.each( [ false, true ] )( 'reads the triangles of an indexed and a non-indexed geometry in one scene through getTriangleIndices and getTriangle (inlineTriangles: %s)', async inlineTriangles => {
 
-		const { triangles, expectedTriangles, hits } = await page.evaluate( () => window.testTriangleIndices() );
+		const { triangles, expectedTriangles, triangleMismatches, hits } = await page.evaluate( inline => window.testTriangleIndices( inline ), inlineTriangles );
 		expect( triangles ).toEqual( expectedTriangles );
+		expect( triangleMismatches ).toBe( 0 );
 
 		// the unit box's front face is at z = 0.5, the size 2 box's at z = 1
 		const [ distA, matchA, xA, zA, distB, matchB, xB, zB ] = hits;
 		expect( distA ).toBeCloseTo( 4.5, 5 );
 		expect( distB ).toBeCloseTo( 4, 5 );
 		expect( [ matchA, xA, zA, matchB, xB, zB ] ).toEqual( [ 1, 0.5, 0.5, 1, 1, 1 ] );
+		expect( errors ).toEqual( [] );
+
+	} );
+
+	it( 'matches Triangle.closestPointToPoint in every Voronoi region of an obtuse triangle', async () => {
+
+		// obtuse at "b", so a point beside the "bc" edge can also be past the "ab" edge
+		const triangle = new Triangle( new Vector3( 0, 0, 0 ), new Vector3( 4, 0, 0 ), new Vector3( 5, 1, 0 ) );
+		const points = [
+			[ - 1, - 1, 0.5 ], [ 4.5, - 1, 0.5 ], [ 6, 2, 0.5 ], // vertices a, b, c
+			[ 2, - 1, 0.5 ], [ 6, - 0.5, 0.5 ], [ 2, 2, 0.5 ], // edges ab, bc, ca
+			[ 3.5, 0.25, 1 ], // face
+		];
+		const barycoords = await page.evaluate(
+			( t, p ) => window.testClosestPointToTriangle( t, p ),
+			[ triangle.a, triangle.b, triangle.c ].flatMap( v => v.toArray() ), points.flat(),
+		);
+
+		const expected = new Vector3();
+		const actual = new Vector3();
+		points.forEach( ( point, i ) => {
+
+			const [ u, v, w ] = barycoords.slice( i * 3 );
+			triangle.closestPointToPoint( actual.fromArray( point ), expected );
+			actual.set( 0, 0, 0 ).addScaledVector( triangle.a, u ).addScaledVector( triangle.b, v ).addScaledVector( triangle.c, w );
+
+			// the shader works in f32
+			expect( actual.distanceTo( expected ), `point ${ point }` ).toBeLessThan( 1e-5 );
+
+		} );
 		expect( errors ).toEqual( [] );
 
 	} );
