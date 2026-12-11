@@ -184,7 +184,15 @@ export class BVHComputeData {
 		this._bvhCache = new Map();
 
 		this.autogenerateBvh = autogenerateBvh;
-		this.inlineTriangles = inlineTriangles;
+
+		/**
+		 * Whether every triangle is stored with its positions, as given to the constructor. The
+		 * functions of `fns` are built for one layout of the triangles, so it cannot be changed.
+		 * @type {boolean}
+		 * @readonly
+		 */
+		Object.defineProperty( this, 'inlineTriangles', { value: inlineTriangles, enumerable: true } );
+
 		this.attributes = attributes;
 		this.objects = objects;
 		this.bvh = null;

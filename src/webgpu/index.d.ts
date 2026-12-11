@@ -30,7 +30,7 @@ export interface AttributeLayout {
 export class BVHComputeData {
 
 	autogenerateBvh: boolean;
-	inlineTriangles: boolean;
+	readonly inlineTriangles: boolean;
 	attributes: Record<string, string>;
 	attributeLayout: AttributeLayout | null;
 	objects: Object3D[];

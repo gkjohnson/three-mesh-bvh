@@ -402,6 +402,9 @@ describe.skipIf( ! IS_REVISION_185 )( 'BVHComputeData', () => {
 		expect( triangles.length ).toBe( indexCount * 4 );
 		expect( reference.storage.triangles.value ).toBe( undefined );
 
+		// the functions are built for one layout, so the option is fixed at construction
+		expect( () => data.inlineTriangles = false ).toThrow();
+
 		// every record holds the indices of the triangle it replaces and the edges and vertex they refer to
 		const referenceInfo = reference.getAllObjectInfo();
 		data.getAllObjectInfo().forEach( ( { indexOffset, attributesOffset, primitiveCount }, o ) => {
