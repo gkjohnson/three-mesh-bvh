@@ -3,6 +3,7 @@ import { mat4, vec3 } from 'three/tsl';
 import { wgslTagFn } from '../nodes/WGSLTagFnNode.js';
 import { bvhNodeStruct, pointQueryResultStruct } from '../tsl/structs.js';
 import { closestPointToTriangle } from '../tsl/fns.js';
+import { FLT_MAX } from './rayShapecastUtils.js';
 
 /**
  * Builds the `closestPointToPoint` shapecast function: finds the closest point on any triangle in
@@ -45,16 +46,16 @@ export function getClosestPointToPointFn( bvhData ) {
 				let maxX = vec4f( ( vec4u( node.bounds[ 3 ] ) >> SHIFTS ) & vec4u( 0xffu ) );
 				let maxY = vec4f( ( vec4u( node.bounds[ 4 ] ) >> SHIFTS ) & vec4u( 0xffu ) );
 				let maxZ = vec4f( ( vec4u( node.bounds[ 5 ] ) >> SHIFTS ) & vec4u( 0xffu ) );
-				let p = point - node.origin;
-				let dx = max( max( minX * scale.x - p.x, p.x - maxX * scale.x ), vec4f( 0.0 ) );
-				let dy = max( max( minY * scale.y - p.y, p.y - maxY * scale.y ), vec4f( 0.0 ) );
-				let dz = max( max( minZ * scale.z - p.z, p.z - maxZ * scale.z ), vec4f( 0.0 ) );
+				let nodePoint = point - node.origin;
+				let dx = max( max( minX * scale.x - nodePoint.x, nodePoint.x - maxX * scale.x ), vec4f( 0.0 ) );
+				let dy = max( max( minY * scale.y - nodePoint.y, nodePoint.y - maxY * scale.y ), vec4f( 0.0 ) );
+				let dz = max( max( minZ * scale.z - nodePoint.z, nodePoint.z - maxZ * scale.z ), vec4f( 0.0 ) );
 
-				let m = ${ metric };
-				let distanceSq = m.x * dx * dx + m.y * dy * dy + m.z * dz * dz;
+				let axisWeights = ${ metric };
+				let distanceSq = axisWeights.x * dx * dx + axisWeights.y * dy * dy + axisWeights.z * dz * dz;
 
 				// skip the unused children and the bounds farther than the closest point so far
-				let limit = select( 3.402823e38, result.distanceSq, result.found );
+				let limit = select( ${ FLT_MAX }, result.distanceSq, result.found );
 				return select( distanceSq, vec4f( - 1.0 ), ( minX > maxX ) | ( distanceSq >= vec4f( limit ) ) );
 
 			}
@@ -66,6 +67,8 @@ export function getClosestPointToPointFn( bvhData ) {
 				var didHit = false;
 				let toWorld = ${ scratchToWorldMat };
 
+				// the triangles are tested in world space, so against the point of the query rather than "shape"
+				let point = ${ worldPoint };
 				for ( var i = offset; i < offset + count; i ++ ) {
 
 					// transform the triangle to world space
@@ -74,7 +77,6 @@ export function getClosestPointToPointFn( bvhData ) {
 					let b = ( toWorld * vec4f( ${ getVertexPosition }( indices.y, attributesOffset ), 1.0 ) ).xyz;
 					let c = ( toWorld * vec4f( ${ getVertexPosition }( indices.z, attributesOffset ), 1.0 ) ).xyz;
 
-					let point = ${ worldPoint };
 					let barycoord = ${ closestPointToTriangle }( point, a, b, c );
 					let closestPoint = barycoord.x * a + barycoord.y * b + barycoord.z * c;
 					let delta = point - closestPoint;
@@ -130,15 +132,17 @@ export function getClosestPointToPointFn( bvhData ) {
 				}
 
 				// The squared length of a local offset in world space is at least its squared components
-				// weighted by the diagonal of the Gram matrix less the other terms of each row, which is
-				// exact without a shear, and at least its squared length times "isotropic", a lower bound of
-				// the smallest eigenvalue of the Gram matrix, which takes over under a strong shear.
+				// weighted by the diagonal of the Gram matrix less the other terms of each row. This is
+				// exact without a shear.
 				let x = toWorld[ 0 ].xyz;
 				let y = toWorld[ 1 ].xyz;
 				let z = toWorld[ 2 ].xyz;
 				let lengthSq = vec3f( dot( x, x ), dot( y, y ), dot( z, z ) );
 				let skew = abs( vec3f( dot( x, y ), dot( x, z ), dot( y, z ) ) );
 				let diagonal = lengthSq - vec3f( skew.x + skew.y, skew.x + skew.z, skew.y + skew.z );
+
+				// It is also at least its squared length times "isotropic", a lower bound of the smallest
+				// eigenvalue of the Gram matrix, which takes over where a strong shear leaves the diagonal below it.
 				let det = dot( x, cross( y, z ) );
 				let trace = lengthSq.x + lengthSq.y + lengthSq.z;
 				let isotropic = 4.0 * det * det / ( trace * trace );
