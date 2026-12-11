@@ -686,6 +686,108 @@ async function init() {
 
 	};
 
+	// Rays along each axis, and tilted off it by less than f32 resolves, onto grids of unit quads at
+	// integer coordinates, so the bounds of the nodes lie on the grid lines and every sum is exact.
+	// The origins are on, just inside and just outside those lines, the edges of the grids included.
+	// Returns how many rays hit and how many disagree with the CPU on the first hit or on any hit.
+	window.testAxisParallelRays = async ( inlineTriangles, offset ) => {
+
+		const SIZE = 8;
+		const positions = [];
+		for ( let axis = 0; axis < 3; axis ++ ) {
+
+			// each grid is clear of the rays onto the other two
+			for ( let i = 0; i < SIZE; i ++ ) {
+
+				for ( let j = 0; j < SIZE; j ++ ) {
+
+					[[ 0, 0 ], [ 1, 0 ], [ 1, 1 ], [ 0, 0 ], [ 1, 1 ], [ 0, 1 ]].forEach( ( [ di, dj ] ) => {
+
+						const vertex = [ 0, 0, 0 ];
+						vertex[ axis ] = offset;
+						vertex[ ( axis + 1 ) % 3 ] = offset + axis * 16 + i + di;
+						vertex[ ( axis + 2 ) % 3 ] = offset + axis * 16 + j + dj;
+						positions.push( ...vertex );
+
+					} );
+
+				}
+
+			}
+
+		}
+
+		const geometry = new BufferGeometry();
+		geometry.setAttribute( 'position', new BufferAttribute( new Float32Array( positions ), 3 ) );
+		const bvh = geometry.boundsTree = new MeshBVH( geometry );
+		const gridData = new BVHComputeData( new Mesh( geometry ), { inlineTriangles } );
+		await gridData.update();
+
+		// the grid lines with the floats on either side of them, and points within a quad
+		const beside = line => {
+
+			const step = Math.max( Math.abs( line ), 1 ) * 2 ** - 22;
+			return [ line - step, line, line + step ];
+
+		};
+
+		const rays = [];
+		for ( let axis = 0; axis < 3; axis ++ ) {
+
+			const start = offset + axis * 16;
+			const us = [ ...[ 0, 1, 4, SIZE ].flatMap( line => beside( start + line ) ), start + 2.25, start + 6.75 ];
+			const vs = [ ...[ 0, 3, 4, SIZE ].flatMap( line => beside( start + line ) ), start + 3.5, start + 5.125 ];
+			for ( const sign of [ 1, - 1 ] ) for ( const distance of [ 5, 1e3, 1e5 ] ) for ( const tilt of [ 0, 1e-30, 1e-12 ] ) for ( const u of us ) for ( const v of vs ) {
+
+				// tilted towards the middle of the grid, so a ray stays on its side of a grid line
+				const origin = [ 0, 0, 0 ];
+				const direction = [ 0, 0, 0 ];
+				origin[ axis ] = offset - sign * distance;
+				origin[ ( axis + 1 ) % 3 ] = u;
+				origin[ ( axis + 2 ) % 3 ] = v;
+				direction[ axis ] = sign;
+				direction[ ( axis + 1 ) % 3 ] = u < start + SIZE / 2 ? tilt : - tilt;
+				direction[ ( axis + 2 ) % 3 ] = v < start + SIZE / 2 ? tilt : - tilt;
+				rays.push( ...origin, 0, ...direction, 0 );
+
+			}
+
+		}
+
+		const rayArray = new Float32Array( rays );
+		const count = rayArray.length / 8;
+		const input = storage( new StorageBufferAttribute( rayArray, 4 ), 'vec4' ).toReadOnly();
+		const bits = new Uint32Array( await readCompute( output => wgslTagFn`
+			fn axisParallelRays() -> void {
+				for ( var i = 0u; i < ${ count }u; i ++ ) {
+					var ray: ${ rayStruct };
+					ray.origin = ${ input }[ i * 2u ].xyz;
+					ray.direction = ${ input }[ i * 2u + 1u ].xyz;
+					var hit: ${ rayIntersectionResultStruct };
+					let didHit = ${ gridData.fns.raycastFirstHit }( ray, &hit );
+					${ output }[ i * 2u ] = bitcast<u32>( select( -1.0, hit.dist, didHit ) );
+					${ output }[ i * 2u + 1u ] = u32( ${ gridData.fns.raycastAnyHit }( ray ) );
+				}
+			}
+		`(), count * 2 ) );
+		gridData.dispose();
+
+		const distances = new Float32Array( bits.buffer );
+		let hits = 0, firstHitMismatches = 0, anyHitMismatches = 0;
+		for ( let i = 0; i < count; i ++ ) {
+
+			const ray = new Ray( new Vector3().fromArray( rayArray, i * 8 ), new Vector3().fromArray( rayArray, i * 8 + 4 ) );
+			const expected = bvh.raycastFirst( ray, DoubleSide )?.distance ?? - 1;
+			hits += expected >= 0;
+			firstHitMismatches += Math.abs( distances[ i * 2 ] - expected ) > 1e-6 * Math.abs( expected );
+			anyHitMismatches += bits[ i * 2 + 1 ] !== Number( expected >= 0 );
+
+		}
+
+		return { count, hits, firstHitMismatches, anyHitMismatches };
+
+	};
+
 	window.ready = true;
 
 }

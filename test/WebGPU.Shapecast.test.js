@@ -102,6 +102,18 @@ describe.skipIf( ! process.env.BVH_WEBGPU_TESTS )( 'WebGPU shapecast', () => {
 
 	} );
 
+	it.each( [
+		[ false, 0 ], [ false, 4096 ], [ true, 0 ], [ true, 4096 ],
+	] )( 'matches CPU raycasts for axis-parallel rays that start on, just inside and just outside the bounds of nodes (inlineTriangles: %s, offset: %i)', async ( inlineTriangles, offset ) => {
+
+		const result = await page.evaluate( ( ...args ) => window.testAxisParallelRays( ...args ), inlineTriangles, offset );
+		expect( result.hits ).toBeGreaterThan( result.count / 4 );
+		expect( result.hits ).toBeLessThan( result.count );
+		expect( result ).toMatchObject( { firstHitMismatches: 0, anyHitMismatches: 0 } );
+		expect( errors ).toEqual( [] );
+
+	} );
+
 	it( 'finds the same hits with boundsDistanceFn as with intersectsBoundsFn, testing fewer bounds.', async () => {
 
 		const { distance, intersects } = await page.evaluate( () => window.testBoundsDistance() );
