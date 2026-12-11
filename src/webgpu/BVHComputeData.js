@@ -165,10 +165,11 @@ export class BVHComputeData {
 	 * with leaves ended by the surface area heuristic for faster GPU traversal.
 	 * @param {boolean} [options.inlineTriangles=false]
 	 * When true, every triangle is stored with its vertex positions next to its vertex indices, in the
-	 * order of the BVH, so a ray query reads the triangles of a leaf from one place rather than through
-	 * the index and the vertex attributes, which is faster. The triangles take one more storage buffer,
-	 * `storage.triangles`, at 48 bytes per triangle, in place of the 12 bytes per triangle of index data
-	 * in `storage.geometry`: 36 more bytes per triangle. It cannot be changed after construction.
+	 * order of the BVH, so a ray or closest point query reads the triangles of a leaf from one place
+	 * rather than through the index and the vertex attributes, which is faster. The triangles take one
+	 * more storage buffer, `storage.triangles`, at 48 bytes per triangle, in place of the 12 bytes per
+	 * triangle of index data in `storage.geometry`: 36 more bytes per triangle. It cannot be changed
+	 * after construction.
 	 */
 	constructor( objects, options = {} ) {
 
