@@ -33,6 +33,7 @@ export function getClosestPointToPointFn( bvhData ) {
 		nodeDistanceFn: wgslTagFn/* wgsl */`
 			fn cppNodeDistance( point: vec3f, node: ${ bvhNodeStruct }, result: ptr<function, ${ pointQueryResultStruct }> ) -> vec4f {
 
+				// decodes the bounds as "bvh_childBounds" of "getShapecastFn.js" does, inline as calling it is slower
 				const SHIFTS = vec4u( 0u, 8u, 16u, 24u );
 				let exponents = ( vec3u( node.exponents ) >> vec3u( 0u, 8u, 16u ) ) & vec3u( 0xffu );
 				let scale = bitcast<vec3f>( exponents << vec3u( 23u ) );
