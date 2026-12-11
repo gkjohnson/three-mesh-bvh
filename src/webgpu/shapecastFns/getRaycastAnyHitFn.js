@@ -70,8 +70,7 @@ export function getRaycastAnyHitFn( bvhData ) {
 	const fn = wgslTagFn/* wgsl */`
 		fn bvh_RaycastAnyHit( ray: ${ rayStruct } ) -> bool {
 
-			let maxDist = select( 3.402823e38, ray.maxDist, ray.maxDist > 0.0 );
-			return ${ traversal }( ${ toTraversalRay }( ray.origin, ray.direction, maxDist, 1.0 ) );
+			return ${ traversal }( ${ toTraversalRay }( ray.origin, ray.direction, ray.maxDist, 1.0 ) );
 
 		}
 	`;

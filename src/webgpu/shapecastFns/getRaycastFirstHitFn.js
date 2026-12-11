@@ -109,8 +109,7 @@ export function getRaycastFirstHitFn( bvhData ) {
 	const fn = wgslTagFn/* wgsl */`
 		fn bvh_RaycastFirstHit( ray: ${ rayStruct }, result: ptr<function, ${ rayIntersectionResultStruct }> ) -> bool {
 
-			let maxDist = select( 3.402823e38, ray.maxDist, ray.maxDist > 0.0 );
-			return ${ traversal }( ${ toTraversalRay }( ray.origin, ray.direction, maxDist, 1.0 ), result );
+			return ${ traversal }( ${ toTraversalRay }( ray.origin, ray.direction, ray.maxDist, 1.0 ), result );
 
 		}
 	`;

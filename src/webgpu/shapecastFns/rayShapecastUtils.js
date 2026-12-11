@@ -26,7 +26,8 @@ export const toTraversalRay = wgslTagFn/* wgsl */`
 		var ray: ${ traversalRayStruct };
 		ray.origin = origin;
 		ray.direction = direction;
-		ray.maxDist = maxDist;
+		// a "maxDist" of 0 or less is an unbounded ray
+		ray.maxDist = select( ${ FLT_MAX }, maxDist, maxDist > 0.0 );
 		ray.invDirection = select( 1.0 / select( direction, vec3f( 1.0 ), parallel ), vec3f( 0.0 ), parallel );
 		ray.distScale = distScale;
 		return ray;
