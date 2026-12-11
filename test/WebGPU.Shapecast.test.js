@@ -102,6 +102,18 @@ describe.skipIf( ! process.env.BVH_WEBGPU_TESTS )( 'WebGPU shapecast', () => {
 
 	} );
 
+	it( 'finds the same hits with boundsDistanceFn as with intersectsBoundsFn, testing fewer bounds.', async () => {
+
+		const { distance, intersects } = await page.evaluate( () => window.testBoundsDistance() );
+		expect( distance.distances.filter( dist => dist >= 0 ).length ).toBeGreaterThan( 20 );
+		expect( distance.distances ).toEqual( intersects.distances );
+
+		// the nearest bounds are traversed first, so more of the others are beyond the closest hit
+		expect( distance.boundsTests ).toBeLessThan( intersects.boundsTests );
+		expect( errors ).toEqual( [] );
+
+	} );
+
 	it( 'does not traverse the unused children of a node too small for the precision of the ray distance.', async () => {
 
 		// the root of the TLAS and of the mesh, and its one leaf

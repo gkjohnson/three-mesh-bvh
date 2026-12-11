@@ -115,6 +115,29 @@ function getExpected( data, geometry, vertexStart, vertexCount, mesh = null ) {
 
 }
 
+// Unpacks child "i" of a node as the GPU does. The node layout is described at "bvhNodeStruct".
+function getPackedChild( buffer, node, i ) {
+
+	const f32 = new Float32Array( buffer );
+	const u32 = new Uint32Array( buffer );
+	const n = node * GPU_BYTES_PER_NODE / 4;
+	const box = new Box3();
+	for ( let c = 0; c < 3; c ++ ) {
+
+		const scale = 2 ** ( ( ( u32[ n + 3 ] >> ( 8 * c ) ) & 0xff ) - 127 );
+		const qMin = ( u32[ n + 4 + c ] >> ( 8 * i ) ) & 0xff;
+		const qMax = ( u32[ n + 7 + c ] >> ( 8 * i ) ) & 0xff;
+		box.min.setComponent( c, Math.fround( f32[ n + c ] + qMin * scale ) );
+		box.max.setComponent( c, Math.fround( f32[ n + c ] + qMax * scale ) );
+
+	}
+
+	const low = u32[ n + 10 + i ];
+	const high = ( u32[ n + 14 + ( i >> 1 ) ] >> ( 16 * ( i & 1 ) ) ) & 0xffff;
+	return { box, low, high, kind: high >> 14, isUsed: box.min.x <= box.max.x };
+
+}
+
 describe.skipIf( ! IS_REVISION_185 )( 'BVHComputeData', () => {
 
 	beforeAll( async () => {
@@ -365,10 +388,7 @@ describe.skipIf( ! IS_REVISION_185 )( 'BVHComputeData', () => {
 		const data = new BVHComputeData( new Mesh( geometry ) );
 		await data.update();
 
-		// the node layout is described at "bvhNodeStruct"
 		const { buffer } = data.storage.nodes.value.array;
-		const f32 = new Float32Array( buffer );
-		const u32 = new Uint32Array( buffer );
 		const { index, attributes } = geometry;
 		const covered = new Uint8Array( index.count / 3 );
 		let contained = true;
@@ -378,28 +398,13 @@ describe.skipIf( ! IS_REVISION_185 )( 'BVHComputeData', () => {
 		// returns the bounds of the triangles under the node
 		const visit = ( node, isTLAS ) => {
 
-			const n = node * GPU_BYTES_PER_NODE / 4;
 			const nodeBox = new Box3();
 			nodeCount ++;
 			for ( let i = 0; i < 4; i ++ ) {
 
-				// unpack the bounds as the GPU does
-				const box = new Box3();
-				for ( let c = 0; c < 3; c ++ ) {
+				const { box, low, high, kind, isUsed } = getPackedChild( buffer, node, i );
+				if ( ! isUsed ) continue;
 
-					const scale = 2 ** ( ( ( u32[ n + 3 ] >> ( 8 * c ) ) & 0xff ) - 127 );
-					const qMin = ( u32[ n + 4 + c ] >> ( 8 * i ) ) & 0xff;
-					const qMax = ( u32[ n + 7 + c ] >> ( 8 * i ) ) & 0xff;
-					box.min.setComponent( c, Math.fround( f32[ n + c ] + qMin * scale ) );
-					box.max.setComponent( c, Math.fround( f32[ n + c ] + qMax * scale ) );
-
-				}
-
-				if ( box.min.x > box.max.x ) continue;
-
-				const low = u32[ n + 10 + i ];
-				const high = ( u32[ n + 14 + ( i >> 1 ) ] >> ( 16 * ( i & 1 ) ) ) & 0xffff;
-				const kind = high >> 14;
 				const childBox = new Box3();
 				if ( kind === 0 ) {
 
@@ -441,6 +446,81 @@ describe.skipIf( ! IS_REVISION_185 )( 'BVHComputeData', () => {
 		expect( contained ).toBe( true );
 		expect( nodeCount ).toBe( buffer.byteLength / GPU_BYTES_PER_NODE );
 		expect( childCount / nodeCount ).toBeGreaterThan( 3.3 );
+
+	} );
+
+	it( 'rewrites only the bounds of the top level nodes in updateTransforms, which still contain every object.', async () => {
+
+		const geometry = new BoxGeometry();
+		geometry.clearGroups();
+		const meshes = new Array( 12 ).fill().map( ( v, i ) => {
+
+			const mesh = new Mesh( geometry );
+			mesh.position.set( i % 4, Math.floor( i / 4 ), 0 ).multiplyScalar( 3 );
+			mesh.updateMatrixWorld( true );
+			return mesh;
+
+		} );
+		const data = new BVHComputeData( meshes );
+		await data.update();
+
+		const nodes = data.storage.nodes.value.array;
+		const before = nodes.slice();
+		meshes.forEach( ( mesh, i ) => {
+
+			mesh.position.set( Math.sin( i ), Math.cos( 2 * i ), i ).multiplyScalar( 5 );
+			mesh.rotation.set( i, 2 * i, 3 * i );
+			mesh.updateMatrixWorld( true );
+
+		} );
+		data.updateTransforms();
+
+		// the children follow the origin, exponents and bounds of a node
+		const wordsPerNode = GPU_BYTES_PER_NODE / 4;
+		const isChildWord = ( v, i ) => i % wordsPerNode >= 10;
+		expect( nodes.filter( isChildWord ) ).toEqual( before.filter( isChildWord ) );
+		expect( nodes ).not.toEqual( before );
+
+		const objectInfo = data.getAllObjectInfo();
+		const found = new Set();
+		let contained = true;
+		const visit = node => {
+
+			for ( let i = 0; i < 4; i ++ ) {
+
+				const { box, low, high, kind, isUsed } = getPackedChild( nodes.buffer, node, i );
+				if ( ! isUsed ) continue;
+
+				if ( kind === 0 ) {
+
+					visit( low );
+
+				} else {
+
+					// allow for the bounds of the object being computed in f32
+					const objectIndex = ( low >>> 24 ) | ( ( high & 0x3fff ) << 8 );
+					const objectBox = new Box3().setFromObject( objectInfo[ objectIndex ].object, true );
+					contained = contained && box.expandByScalar( 1e-5 ).containsBox( objectBox );
+					found.add( objectIndex );
+
+				}
+
+			}
+
+		};
+
+		visit( 0 );
+		expect( contained ).toBe( true );
+		expect( found.size ).toBe( meshes.length );
+
+	} );
+
+	it( 'throws from getShapecastFn for "boundsOrderFn" and without a bounds callback.', () => {
+
+		const data = new BVHComputeData( new Mesh( new BoxGeometry() ) );
+		const options = { shapeStruct: 'vec3f', intersectRangeFn: () => {} };
+		expect( () => data.getShapecastFn( { ...options, intersectsBoundsFn: () => {}, boundsOrderFn: () => {} } ) ).toThrow( '"boundsOrderFn" has been replaced by "boundsDistanceFn"' );
+		expect( () => data.getShapecastFn( options ) ).toThrow( 'requires "intersectsBoundsFn" or "boundsDistanceFn"' );
 
 	} );
 
