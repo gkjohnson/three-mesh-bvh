@@ -1,9 +1,9 @@
 /** @import { BVHComputeData } from '../BVHComputeData.js' */
 import { float } from 'three/tsl';
 import { wgslTagFn } from '../nodes/WGSLTagFnNode.js';
-import { rayStruct, rayIntersectionResultStruct, bvhNodeStruct, bvhNodeBoundsStruct } from '../tsl/structs.js';
+import { rayStruct, rayIntersectionResultStruct, bvhNodeStruct } from '../tsl/structs.js';
 import { intersectRayTriangle } from '../tsl/fns.js';
-import { rayBoundsDistance } from './rayShapecastUtils.js';
+import { rayNodeDistance, FLT_MAX } from './rayShapecastUtils.js';
 
 /**
  * Builds the `raycastFirstHit` shapecast function: traverses the BVH front to back and returns the
@@ -26,37 +26,21 @@ export function getRaycastFirstHitFn( bvhData ) {
 		shapeStruct: rayStruct,
 		resultStruct: rayIntersectionResultStruct,
 
-		boundsOrderFn: wgslTagFn/* wgsl */`
-			fn getBoundsOrder( ray: ${ rayStruct }, splitAxis: u32, node: ${ bvhNodeStruct } ) -> bool {
+		nodeDistanceFn: wgslTagFn/* wgsl */`
+			fn rayNodeDistanceFirstHit( ray: ${ rayStruct }, node: ${ bvhNodeStruct }, result: ptr<function, ${ rayIntersectionResultStruct }> ) -> vec4f {
 
-				return ray.direction[ splitAxis ] >= 0.0;
+				// skip the bounds beyond the end of the ray or the closest hit so far
+				var limit = select( ${ FLT_MAX }, ray.maxDist, ray.maxDist > 0.0 );
+				if ( result.didHit ) {
 
-			}
-		`,
-		intersectsBoundsFn: wgslTagFn/* wgsl */`
-			fn rayIntersectsBounds( ray: ${ rayStruct }, bounds: ${ bvhNodeBoundsStruct }, result: ptr<function, ${ rayIntersectionResultStruct }> ) -> u32 {
-
-				let dist = ${ rayBoundsDistance }( ray, bounds ) * ${ scratchRayScalar };
-				if ( dist < 0.0 ) {
-
-					return 0u;
-
-				} else if ( ray.maxDist > 0.0 && dist >= ray.maxDist ) {
-
-					return 0u;
-
-				} else if ( result.didHit && dist >= result.dist ) {
-
-					return 0u;
-
-				} else {
-
-					return 1u;
+					limit = min( limit, result.dist );
 
 				}
 
-			}
+				let dist = ${ rayNodeDistance }( ray, node ) * ${ scratchRayScalar };
+				return select( dist, vec4f( - 1.0 ), dist >= vec4f( limit ) );
 
+			}
 		`,
 		intersectRangeFn: wgslTagFn/* wgsl */`
 			fn intersectRange( ray: ${ rayStruct }, offset: u32, count: u32, indexOffset: u32, attributesOffset: u32, result: ptr<function, ${ rayIntersectionResultStruct }> ) -> bool {

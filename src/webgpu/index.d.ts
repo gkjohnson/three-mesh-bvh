@@ -71,8 +71,8 @@ export class BVHComputeData {
 		shapeStruct: unknown;
 		resultStruct?: unknown;
 		prefixFn?: unknown;
-		boundsOrderFn?: unknown;
-		intersectsBoundsFn: unknown;
+		intersectsBoundsFn?: unknown;
+		boundsDistanceFn?: unknown;
 		intersectRangeFn: unknown;
 		transformShapeFn?: unknown;
 		transformResultFn?: unknown;

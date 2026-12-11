@@ -5,13 +5,13 @@ import { storage } from 'three/tsl';
 import { MeshBVH } from '../core/MeshBVH.js';
 import { SkinnedMeshBVH } from '../core/SkinnedMeshBVH.js';
 import { GeometryBVH } from '../core/GeometryBVH.js';
-import { BYTES_PER_NODE, UINT32_PER_NODE } from '../core/Constants.js';
+import { UINT32_PER_NODE } from '../core/Constants.js';
 import { proxy, proxyFn } from './nodes/NodeProxy.js';
 import {
 	bvhNodeStruct,
 	objectRecordStruct,
 } from './tsl/structs.js';
-import { appendBVHData, appendBVHSubtree, appendIndexData, appendGeometryData, getAttributeLayout, getSubtreeNodeCount, getRootPrimitiveRange, getMaxNodeDepth, GPU_BYTES_PER_NODE } from './utils/packBVHBufferUtils.js';
+import { appendBVHData, appendBVHSubtree, appendIndexData, appendGeometryData, getAttributeLayout, getPackedSubtreeInfo, getRootPrimitiveRange, GPU_BYTES_PER_NODE } from './utils/packBVHBufferUtils.js';
 import { getShapecastFn } from './shapecastFns/getShapecastFn.js';
 import { getRaycastAnyHitFn } from './shapecastFns/getRaycastAnyHitFn.js';
 import { getRaycastFirstHitFn } from './shapecastFns/getRaycastFirstHitFn.js';
@@ -50,12 +50,6 @@ function isObjectVisible( object ) {
 	}
 
 	return true;
-
-}
-
-function getTotalBVHNodeCount( bvh ) {
-
-	return bvh._roots.reduce( ( v, root ) => v + root.byteLength / BYTES_PER_NODE, 0 );
 
 }
 
@@ -248,8 +242,12 @@ export class BVHComputeData {
 	 * @param {StructTypeNode} options.shapeStruct - TSL struct or definition describing the query shape.
 	 * @param {StructTypeNode|null} [options.resultStruct] - TSL struct for the accumulated result, or null.
 	 * @param {Function|null} [options.prefixFn] - function node that runs before the bvh traversal - useful for resetting or initializing necessary module variables.
-	 * @param {Function|null} [options.boundsOrderFn] - function node controlling left/right child traversal order.
-	 * @param {Function} options.intersectsBoundsFn - function node testing the shape against a BVH node's bounds.
+	 * @param {Function} [options.intersectsBoundsFn] - function node testing the shape against a BVH node's bounds. Required
+	 * unless `boundsDistanceFn` is given.
+	 * @param {Function|null} [options.boundsDistanceFn] - function node returning the distance from the shape to a BVH node's bounds, or
+	 * a negative value if they are not intersected. Replaces `intersectsBoundsFn` and traverses the nearest bounds first.
+	 * @param {Function|null} [options.nodeDistanceFn] - internal fast path of the built-in queries that returns the `boundsDistanceFn`
+	 * distances to the four children of a `BVHNode` as a `vec4f`, which is tied to the node layout and subject to change.
 	 * @param {Function} options.intersectRangeFn - function node testing a leaf triangle range, called with the shape,
 	 * the range's triangle offset and count, the "indexOffset" and "attributesOffset" of the geometry being traversed
 	 * to pass to `fns.getTriangleIndices` and `fns.getVertexPosition`, and the result.
@@ -357,7 +355,8 @@ export class BVHComputeData {
 		const subtreeMap = new Map();
 
 		// accumulate the sizes of the bvh nodes buffer, number of objects, and geometry buffers
-		let bvhNodesBufferLength = getTotalBVHNodeCount( bvh ) * GPU_BYTES_PER_NODE;
+		const tlasInfo = getPackedSubtreeInfo( bvh._roots[ 0 ] );
+		let bvhNodesBufferLength = tlasInfo.nodeCount * GPU_BYTES_PER_NODE;
 		let indexBufferLength = 0;
 		let attributesBufferLength = 0;
 
@@ -366,7 +365,7 @@ export class BVHComputeData {
 		const primitiveInfo = [];
 
 		// tracks the deepest packed cluster subtree for the traversal depth bound below
-		let maxSubtreeDepth = 0;
+		let maxSubtreeStackDepth = 0;
 
 		// the object records, derived from the same primitive buffer walk "updateTransforms" uses
 		const transformMap = this._getTransformMap( bvh );
@@ -419,12 +418,12 @@ export class BVHComputeData {
 			let subtree = subtreeMap.get( subtreeKey );
 			if ( subtree === undefined ) {
 
-				const size = getSubtreeNodeCount( primBvh._roots[ root ], node );
-				subtree = { data, root, node, size, base: 0 };
+				const { nodeCount, stackDepth } = getPackedSubtreeInfo( primBvh._roots[ root ], node );
+				subtree = { data, root, node, size: nodeCount, base: 0 };
 				subtreeMap.set( subtreeKey, subtree );
 				subtreeInfo.push( subtree );
-				bvhNodesBufferLength += size * GPU_BYTES_PER_NODE;
-				maxSubtreeDepth = Math.max( maxSubtreeDepth, getMaxNodeDepth( primBvh._roots[ root ], node ) );
+				bvhNodesBufferLength += nodeCount * GPU_BYTES_PER_NODE;
+				maxSubtreeStackDepth = Math.max( maxSubtreeStackDepth, stackDepth );
 
 			}
 
@@ -436,10 +435,8 @@ export class BVHComputeData {
 
 		}
 
-		// Get the max depth of the tlas traversal and infer the needed depth for the compute stack. Subtract one since
-		// the TLAS leaf pushes one node instead of two.
-		const tlasDepth = getMaxNodeDepth( bvh._roots[ 0 ] );
-		const maxTraversalDepth = tlasDepth + maxSubtreeDepth - 1;
+		// the stack holds the TLAS entries waiting while a cluster's BLAS is traversed
+		const maxTraversalDepth = tlasInfo.stackDepth + maxSubtreeStackDepth;
 		if ( maxTraversalDepth > BVH_STACK_DEPTH.value ) {
 
 			throw new Error( 'BVHComputeData: BVH depth overruns the compute stack depth.' );
@@ -486,7 +483,7 @@ export class BVHComputeData {
 
 		// pack only the referenced cluster subtrees into the node buffer, after the TLAS region. Each
 		// subtree's write base becomes the node offset written into its TLAS leaves.
-		let nodeWriteOffset = getTotalBVHNodeCount( bvh );
+		let nodeWriteOffset = tlasInfo.nodeCount;
 		subtreeInfo.forEach( subtree => {
 
 			// A non-indirect bvh built over a sub-range stores leaf offsets from the start of the whole
@@ -494,7 +491,7 @@ export class BVHComputeData {
 			const { bvh, range } = subtree.data;
 			const triangleOffset = bvh.indirect ? 0 : - range.start / 3;
 			subtree.base = nodeWriteOffset;
-			appendBVHSubtree( bvh._roots[ subtree.root ], subtree.node, subtree.size, triangleOffset, nodeWriteOffset, bvhNodesBuffer );
+			appendBVHSubtree( bvh._roots[ subtree.root ], subtree.node, triangleOffset, nodeWriteOffset, bvhNodesBuffer );
 			nodeWriteOffset += subtree.size;
 
 		} );

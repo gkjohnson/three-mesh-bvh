@@ -1,8 +1,9 @@
-import { BoxGeometry, BufferAttribute, DataUtils, Mesh, OrthographicCamera, PerspectiveCamera, Ray, TorusKnotGeometry, Vector3 } from 'three';
+import { BoxGeometry, BufferAttribute, BufferGeometry, DataUtils, DoubleSide, Group, Mesh, OrthographicCamera, PerspectiveCamera, Ray, TorusKnotGeometry, Vector3 } from 'three';
 import { WebGPURenderer, StorageBufferAttribute, StructTypeNode } from 'three/webgpu';
 import { storage, uint, uniform } from 'three/tsl';
 import { MeshBVH, NOT_INTERSECTED, INTERSECTED, STOP_TRAVERSAL } from '../../src/index.js';
-import { BVHComputeData, ndcToCameraRay, wgslTagFn, rayStruct, rayIntersectionResultStruct, pointQueryResultStruct, bvhNodeBoundsStruct } from '../../src/webgpu/index.js';
+import { BVHComputeData, ndcToCameraRay, intersectRayTriangle, wgslTagFn, rayStruct, rayIntersectionResultStruct, pointQueryResultStruct, bvhNodeBoundsStruct, bvhNodeStruct } from '../../src/webgpu/index.js';
+import { rayNodeDistance } from '../../src/webgpu/shapecastFns/rayShapecastUtils.js';
 
 async function init() {
 
@@ -125,6 +126,256 @@ async function init() {
 			${ output }[ 9 ] = ${ STOP_TRAVERSAL }u;
 		}
 	`(), 10 );
+
+	// Rays down -z onto a 4000 unit wide box, with an x direction small enough that the quantized
+	// step of a wide node divided by it overflows. Returns the hit distance of each ray, times 100.
+	window.testTinyDirectionRays = async () => {
+
+		const geometry = new BoxGeometry( 4000, 4000, 1 );
+		geometry.boundsTree = new MeshBVH( geometry, { targetLeafSize: 1 } );
+		const bigData = new BVHComputeData( new Mesh( geometry ) );
+		await bigData.update();
+		const result = await readCompute( output => wgslTagFn`
+			fn tinyDirectionRays() -> void {
+				let dx = array<f32, 5>( 0.0, 2e-38, - 2e-38, 1e-30, 1e-6 );
+				for ( var i = 0u; i < 5u; i ++ ) {
+					var ray: ${ rayStruct };
+					ray.origin = vec3f( 0.5, 0.5, 5.0 );
+					ray.direction = vec3f( dx[ i ], 0.0, - 1.0 );
+					var hit: ${ rayIntersectionResultStruct };
+					let didHit = ${ bigData.fns.raycastFirstHit }( ray, &hit );
+					${ output }[ i ] = select( 0u, u32( round( hit.dist * 100.0 ) ), didHit && ${ bigData.fns.raycastAnyHit }( ray ) );
+				}
+			}
+		`(), 5 );
+		bigData.dispose();
+		return result;
+
+	};
+
+	// First hit queries written with "boundsDistanceFn" and with "intersectsBoundsFn", which both skip
+	// the bounds beyond the closest hit so far. Returns the hit distance of every ray, or - 1, and the
+	// total number of bounds tested by each.
+	window.testBoundsDistance = async () => {
+
+		const count = 64;
+		const knot = new TorusKnotGeometry( 1, 0.35, 96, 12 );
+		knot.boundsTree = new MeshBVH( knot );
+		const knotData = new BVHComputeData( new Mesh( knot ) );
+		await knotData.update();
+
+		let seed = 1;
+		const random = () => ( seed = ( Math.imul( seed, 1664525 ) + 1013904223 ) >>> 0 ) / 4294967296 - 0.5;
+		const rays = new Float32Array( count * 8 );
+		for ( let i = 0; i < count; i ++ ) {
+
+			const origin = new Vector3( random(), random(), random() ).normalize().multiplyScalar( 4 );
+			const direction = new Vector3( random(), random(), random() ).sub( origin ).normalize();
+			rays.set( [ ...origin, 0, ...direction, 0 ], i * 8 );
+
+		}
+
+		const { getTriangleIndices, getVertexPosition } = knotData.fns;
+		const resultStruct = new StructTypeNode( { dist: 'float', didHit: 'bool', boundsTests: 'uint' }, 'BoundsDistanceResult' );
+		const boundsDistance = wgslTagFn`
+			fn boundsDistance( ray: ${ rayStruct }, bounds: ${ bvhNodeBoundsStruct }, result: ptr<function, ${ resultStruct }> ) -> f32 {
+				result.boundsTests += 1u;
+				let boundsMin = vec3f( bounds.min[ 0 ], bounds.min[ 1 ], bounds.min[ 2 ] );
+				let boundsMax = vec3f( bounds.max[ 0 ], bounds.max[ 1 ], bounds.max[ 2 ] );
+				let t0 = ( boundsMin - ray.origin ) / ray.direction;
+				let t1 = ( boundsMax - ray.origin ) / ray.direction;
+				let enter = max( max( min( t0.x, t1.x ), min( t0.y, t1.y ) ), max( min( t0.z, t1.z ), 0.0 ) );
+				let exit = min( min( max( t0.x, t1.x ), max( t0.y, t1.y ) ), max( t0.z, t1.z ) );
+				return select( enter, - 1.0, exit < enter || ( result.didHit && enter >= result.dist ) );
+			}
+		`;
+		const getQuery = useDistance => knotData.getShapecastFn( {
+			shapeStruct: rayStruct,
+			resultStruct,
+			[ useDistance ? 'boundsDistanceFn' : 'intersectsBoundsFn' ]: useDistance ? boundsDistance : wgslTagFn`
+				fn intersectsBounds( ray: ${ rayStruct }, bounds: ${ bvhNodeBoundsStruct }, result: ptr<function, ${ resultStruct }> ) -> u32 {
+					return u32( ${ boundsDistance }( ray, bounds, result ) >= 0.0 );
+				}
+			`,
+			intersectRangeFn: wgslTagFn`
+				fn boundsDistanceRange( ray: ${ rayStruct }, offset: u32, count: u32, indexOffset: u32, attributesOffset: u32, result: ptr<function, ${ resultStruct }> ) -> bool {
+					var didHit = false;
+					for ( var ti = offset; ti < offset + count; ti ++ ) {
+						let indices = ${ getTriangleIndices }( ti, indexOffset );
+						let a = ${ getVertexPosition }( indices.x, attributesOffset );
+						let b = ${ getVertexPosition }( indices.y, attributesOffset );
+						let c = ${ getVertexPosition }( indices.z, attributesOffset );
+						let hit = ${ intersectRayTriangle }( ray, a, b, c, 0.0 );
+						if ( hit.didHit && ( ! result.didHit || hit.dist < result.dist ) ) {
+							result.didHit = true;
+							result.dist = hit.dist;
+							didHit = true;
+						}
+					}
+					return didHit;
+				}
+			`,
+		} );
+
+		const input = storage( new StorageBufferAttribute( rays, 4 ), 'vec4' ).toReadOnly();
+		const run = async useDistance => {
+
+			const bits = await readCompute( output => wgslTagFn`
+				fn boundsDistanceRays() -> void {
+					var boundsTests = 0u;
+					for ( var i = 0u; i < ${ count }u; i ++ ) {
+						var ray: ${ rayStruct };
+						ray.origin = ${ input }[ i * 2u ].xyz;
+						ray.direction = ${ input }[ i * 2u + 1u ].xyz;
+						var result: ${ resultStruct };
+						let didHit = ${ getQuery( useDistance ) }( ray, &result );
+						${ output }[ i ] = bitcast<u32>( select( - 1.0, result.dist, didHit ) );
+						boundsTests += result.boundsTests;
+					}
+					${ output }[ ${ count } ] = boundsTests;
+				}
+			`(), count + 1 );
+			return { distances: Array.from( new Float32Array( new Uint32Array( bits.slice( 0, count ) ).buffer ) ), boundsTests: bits[ count ] };
+
+		};
+
+		const result = { distance: await run( true ), intersects: await run( false ) };
+		knotData.dispose();
+		return result;
+
+	};
+
+	// A ray from far away through a mesh that is a single point, so every quantized plane of its node
+	// is at the same distance along the ray to f32 precision. Returns the number of nodes and leaves
+	// traversed.
+	window.testTinyNodeRay = async () => {
+
+		const point = new BufferGeometry();
+		point.setAttribute( 'position', new BufferAttribute( new Float32Array( [ 1, 2, 3, 1, 2, 3, 1, 2, 3 ] ), 3 ) );
+		const pointData = new BVHComputeData( new Mesh( point ) );
+		await pointData.update();
+
+		const resultStruct = new StructTypeNode( { nodes: 'uint', leaves: 'uint' }, 'TinyNodeResult' );
+		const query = pointData.getShapecastFn( {
+			shapeStruct: rayStruct,
+			resultStruct,
+			nodeDistanceFn: wgslTagFn`
+				fn tinyNodeDistance( ray: ${ rayStruct }, node: ${ bvhNodeStruct }, result: ptr<function, ${ resultStruct }> ) -> vec4f {
+					result.nodes += 1u;
+					return ${ rayNodeDistance }( ray, node );
+				}
+			`,
+			intersectRangeFn: wgslTagFn`
+				fn tinyNodeRange( ray: ${ rayStruct }, offset: u32, count: u32, indexOffset: u32, attributesOffset: u32, result: ptr<function, ${ resultStruct }> ) -> bool {
+					result.leaves += 1u;
+					return false;
+				}
+			`,
+		} );
+		const result = await readCompute( output => wgslTagFn`
+			fn tinyNodeRay() -> void {
+				var ray: ${ rayStruct };
+				ray.origin = vec3f( 1.0, 2.0, 3.0 ) - vec3f( 4096.0 );
+				ray.direction = normalize( vec3f( 1.0 ) );
+				var result: ${ resultStruct };
+				${ query }( ray, &result );
+				${ output }[ 0 ] = result.nodes;
+				${ output }[ 1 ] = result.leaves;
+			}
+		`(), 2 );
+		pointData.dispose();
+		return result;
+
+	};
+
+	// Random rays against overlapping transformed meshes, before and after the meshes move. Returns
+	// the number of rays that hit and how many disagree with the CPU on the hit or its distance.
+	window.testSceneRays = async () => {
+
+		const count = 512;
+		const knot = new TorusKnotGeometry( 1, 0.35, 96, 12 );
+		knot.boundsTree = new MeshBVH( knot );
+		const group = new Group();
+		for ( let i = 0; i < 6; i ++ ) {
+
+			const mesh = new Mesh( knot );
+			mesh.position.set( i % 3 - 1, Math.floor( i / 3 ) - 0.5, 0 ).multiplyScalar( 1.5 );
+			mesh.scale.set( i % 2 ? - 0.7 : 1.2, 0.5 + i % 3, 1.3 );
+			mesh.rotation.set( i * 0.17, i * 0.31, 0.2 );
+			group.add( mesh );
+
+		}
+
+		group.updateMatrixWorld( true );
+
+		let seed = 1;
+		const random = () => ( seed = ( Math.imul( seed, 1664525 ) + 1013904223 ) >>> 0 ) / 4294967296 - 0.5;
+		const rays = new Float32Array( count * 8 );
+		for ( let i = 0; i < count; i ++ ) {
+
+			const origin = new Vector3( random(), random(), random() ).multiplyScalar( 8 );
+			const direction = new Vector3( random(), random(), random() ).normalize();
+			rays.set( [ ...origin, 0, ...direction, 0 ], i * 8 );
+
+		}
+
+		const sceneData = new BVHComputeData( group );
+		await sceneData.update();
+
+		const input = storage( new StorageBufferAttribute( rays, 4 ), 'vec4' ).toReadOnly();
+		const run = async () => {
+
+			const bits = await readCompute( output => wgslTagFn`
+				fn sceneRays() -> void {
+					for ( var i = 0u; i < ${ count }u; i ++ ) {
+						var ray: ${ rayStruct };
+						ray.origin = ${ input }[ i * 2u ].xyz;
+						ray.direction = ${ input }[ i * 2u + 1u ].xyz;
+						var hit: ${ rayIntersectionResultStruct };
+						let didHit = ${ sceneData.fns.raycastFirstHit }( ray, &hit );
+						${ output }[ i ] = bitcast<u32>( select( -1.0, hit.dist, didHit ) );
+						if ( ${ sceneData.fns.raycastAnyHit }( ray ) != didHit ) { ${ output }[ i ] = bitcast<u32>( -2.0 ); }
+					}
+				}
+			`(), count );
+
+			const dists = new Float32Array( new Uint32Array( bits ).buffer );
+			let hits = 0, mismatches = 0;
+			for ( let i = 0; i < count; i ++ ) {
+
+				const ray = new Ray( new Vector3().fromArray( rays, i * 8 ), new Vector3().fromArray( rays, i * 8 + 4 ) );
+				let expected = - 1;
+				group.children.forEach( mesh => {
+
+					const local = ray.clone().applyMatrix4( mesh.matrixWorld.clone().invert() );
+					const hit = knot.boundsTree.raycastFirst( local, DoubleSide );
+					if ( hit ) {
+
+						const dist = hit.point.applyMatrix4( mesh.matrixWorld ).distanceTo( ray.origin );
+						expected = expected < 0 ? dist : Math.min( expected, dist );
+
+					}
+
+				} );
+
+				hits += expected >= 0;
+				mismatches += Math.abs( dists[ i ] - expected ) > 1e-3;
+
+			}
+
+			return { hits, mismatches };
+
+		};
+
+		const before = await run();
+		group.children.forEach( ( mesh, i ) => mesh.position.x += i - 2.5 );
+		group.updateMatrixWorld( true );
+		sceneData.updateTransforms();
+		const after = await run();
+		sceneData.dispose();
+		return { before, after };
+
+	};
 
 	// Far from the origin with a small near plane, where f32 error is largest. Returns the max
 	// direction angle (radians), origin distance, and relative maxDist error against float64.
