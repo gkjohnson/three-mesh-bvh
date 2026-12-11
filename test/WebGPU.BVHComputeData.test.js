@@ -556,6 +556,13 @@ describe.skipIf( ! IS_REVISION_185 )( 'BVHComputeData', () => {
 
 	} );
 
+	it( 'packs a BVH whose bounds have an area beyond the f32 range.', () => {
+
+		const bvh = new MeshBVH( new BoxGeometry( 3e19, 3e19, 3e19, 8, 8, 8 ) );
+		expect( getPackedSubtreeInfo( bvh._roots[ 0 ] ).nodeCount ).toBeGreaterThan( 0 );
+
+	} );
+
 	it( 'accepts a MeshBVH and packs it without rebuilding it.', async () => {
 
 		const geometry = createGeometry();

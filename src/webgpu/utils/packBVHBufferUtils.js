@@ -49,7 +49,8 @@ function getCollapse( root ) {
 	const rootU32 = new Uint32Array( root );
 	const rootF32 = new Float32Array( root );
 	const nodeCount = root.byteLength / BYTES_PER_NODE;
-	const cost = new Float32Array( 4 * nodeCount );
+	// f64, since the summed areas of bounds near the f32 limit overflow an f32
+	const cost = new Float64Array( 4 * nodeCount );
 	const collapse = new Uint8Array( 4 * nodeCount );
 
 	// children follow their parent in the buffer so they are visited first
