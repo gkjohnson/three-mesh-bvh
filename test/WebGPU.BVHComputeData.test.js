@@ -1,6 +1,7 @@
 import {
 	BatchedMesh,
 	Bone,
+	Box3,
 	BoxGeometry,
 	BufferAttribute,
 	BufferGeometry,
@@ -14,9 +15,10 @@ import {
 	Skeleton,
 	SkinnedMesh,
 	TorusKnotGeometry,
+	Vector3,
 	Vector4,
 } from 'three';
-import { appendGeometryData, getAttributeLayout } from '../src/webgpu/utils/packBVHBufferUtils.js';
+import { appendGeometryData, getAttributeLayout, getPackedSubtreeInfo, GPU_BYTES_PER_NODE } from '../src/webgpu/utils/packBVHBufferUtils.js';
 import { CENTER, computeBatchedBoundsTree, MeshBVH, ObjectBVH } from '../src/index.js';
 import { runTestMatrix } from './utils.js';
 
@@ -110,6 +112,29 @@ function getExpected( data, geometry, vertexStart, vertexCount, mesh = null ) {
 	}
 
 	return expected;
+
+}
+
+// Unpacks child "i" of a node as the GPU does. The node layout is described at "bvhNodeStruct".
+function getPackedChild( buffer, node, i ) {
+
+	const f32 = new Float32Array( buffer );
+	const u32 = new Uint32Array( buffer );
+	const n = node * GPU_BYTES_PER_NODE / 4;
+	const box = new Box3();
+	for ( let c = 0; c < 3; c ++ ) {
+
+		const scale = 2 ** ( ( ( u32[ n + 3 ] >> ( 8 * c ) ) & 0xff ) - 127 );
+		const qMin = ( u32[ n + 4 + c ] >> ( 8 * i ) ) & 0xff;
+		const qMax = ( u32[ n + 7 + c ] >> ( 8 * i ) ) & 0xff;
+		box.min.setComponent( c, Math.fround( f32[ n + c ] + qMin * scale ) );
+		box.max.setComponent( c, Math.fround( f32[ n + c ] + qMax * scale ) );
+
+	}
+
+	const low = u32[ n + 10 + i ];
+	const high = ( u32[ n + 14 + ( i >> 1 ) ] >> ( 16 * ( i & 1 ) ) ) & 0xffff;
+	return { box, low, high, kind: high >> 14, isUsed: box.min.x <= box.max.x };
 
 }
 
@@ -357,24 +382,230 @@ describe.skipIf( ! IS_REVISION_185 )( 'BVHComputeData', () => {
 
 	} );
 
+	it( 'packs a record of the positions and indices of every triangle with "inlineTriangles".', async () => {
+
+		const indexed = new BoxGeometry();
+		const nonIndexed = new BoxGeometry( 2, 2, 2 ).toNonIndexed();
+		const options = { attributes: { position: 'vec3f' } };
+		const reference = new BVHComputeData( [ new Mesh( indexed.clone() ), new Mesh( nonIndexed.clone() ) ], options );
+		const data = new BVHComputeData( [ new Mesh( indexed ), new Mesh( nonIndexed ) ], { ...options, inlineTriangles: true } );
+		await reference.update();
+		await data.update();
+
+		// the index data leaves the geometry buffer for three vec4 per triangle
+		const indexCount = indexed.index.count + nonIndexed.attributes.position.count;
+		const referenceGeometry = reference.storage.geometry.value.array;
+		const geometry = new Float32Array( data.storage.geometry.value.array.buffer );
+		const triangles = data.storage.triangles.value.array;
+		const floats = new Float32Array( triangles.buffer );
+		expect( geometry.length ).toBe( referenceGeometry.length - indexCount );
+		expect( triangles.length ).toBe( indexCount * 4 );
+		expect( reference.storage.triangles.value ).toBe( undefined );
+
+		// the functions are built for one layout, so the option is fixed at construction
+		expect( () => data.inlineTriangles = false ).toThrow();
+
+		// every record holds the indices of the triangle it replaces and the edges and vertex they refer to
+		const referenceInfo = reference.getAllObjectInfo();
+		data.getAllObjectInfo().forEach( ( { indexOffset, attributesOffset, primitiveCount }, o ) => {
+
+			expect( primitiveCount ).toBe( referenceInfo[ o ].primitiveCount );
+			for ( let i = 0; i < primitiveCount; i ++ ) {
+
+				const record = ( indexOffset + i * 3 ) * 4;
+				const indices = [ triangles[ record + 3 ], triangles[ record + 7 ], triangles[ record + 11 ] ];
+				const referenceIndex = referenceInfo[ o ].indexOffset + i * 3;
+				expect( indices ).toEqual( [ ...referenceGeometry.slice( referenceIndex, referenceIndex + 3 ) ] );
+
+				const [ a, b, c ] = indices.map( index => geometry.slice( attributesOffset + index * 3, attributesOffset + index * 3 + 3 ) );
+				expect( [ ...floats.slice( record, record + 3 ) ] ).toEqual( [ ...b ].map( ( v, k ) => Math.fround( v - a[ k ] ) ) );
+				expect( [ ...floats.slice( record + 4, record + 7 ) ] ).toEqual( [ ...c ].map( ( v, k ) => Math.fround( v - a[ k ] ) ) );
+				expect( [ ...floats.slice( record + 8, record + 11 ) ] ).toEqual( [ ...a ] );
+
+			}
+
+		} );
+
+	} );
+
+	it( 'packs every triangle into one leaf of the four wide nodes, within the quantized bounds of its ancestors.', async () => {
+
+		const geometry = new TorusKnotGeometry( 1, 0.4, 64, 16 );
+		const data = new BVHComputeData( new Mesh( geometry ) );
+		await data.update();
+
+		const { buffer } = data.storage.nodes.value.array;
+		const { index, attributes } = geometry;
+		const covered = new Uint8Array( index.count / 3 );
+		let contained = true;
+		let nodeCount = 0;
+		let childCount = 0;
+
+		// returns the bounds of the triangles under the node
+		const visit = ( node, isTLAS ) => {
+
+			const nodeBox = new Box3();
+			nodeCount ++;
+			for ( let i = 0; i < 4; i ++ ) {
+
+				const { box, low, high, kind, isUsed } = getPackedChild( buffer, node, i );
+				if ( ! isUsed ) continue;
+
+				const childBox = new Box3();
+				if ( kind === 0 ) {
+
+					childBox.copy( visit( low, isTLAS ) );
+
+				} else if ( isTLAS ) {
+
+					childBox.copy( visit( low & 0xffffff, false ) );
+
+				} else {
+
+					const offset = low & 0xfffffff;
+					const count = ( low >>> 28 ) | ( ( high & 0x3fff ) << 4 );
+					for ( let t = offset; t < offset + count; t ++ ) {
+
+						covered[ t ] ++;
+						for ( let v = 0; v < 3; v ++ ) {
+
+							childBox.expandByPoint( new Vector3().fromBufferAttribute( attributes.position, index.getX( 3 * t + v ) ) );
+
+						}
+
+					}
+
+				}
+
+				contained = contained && box.containsBox( childBox );
+				nodeBox.union( childBox );
+				childCount ++;
+
+			}
+
+			return nodeBox;
+
+		};
+
+		visit( 0, true );
+		expect( covered.every( c => c === 1 ) ).toBe( true );
+		expect( contained ).toBe( true );
+		expect( nodeCount ).toBe( buffer.byteLength / GPU_BYTES_PER_NODE );
+		expect( childCount / nodeCount ).toBeGreaterThan( 3.3 );
+
+	} );
+
+	it( 'rewrites only the bounds of the top level nodes in updateTransforms, which still contain every object.', async () => {
+
+		const geometry = new BoxGeometry();
+		geometry.clearGroups();
+		const meshes = new Array( 12 ).fill().map( ( v, i ) => {
+
+			const mesh = new Mesh( geometry );
+			mesh.position.set( i % 4, Math.floor( i / 4 ), 0 ).multiplyScalar( 3 );
+			mesh.updateMatrixWorld( true );
+			return mesh;
+
+		} );
+		const data = new BVHComputeData( meshes );
+		await data.update();
+
+		const nodes = data.storage.nodes.value.array;
+		const before = nodes.slice();
+		meshes.forEach( ( mesh, i ) => {
+
+			mesh.position.set( Math.sin( i ), Math.cos( 2 * i ), i ).multiplyScalar( 5 );
+			mesh.rotation.set( i, 2 * i, 3 * i );
+			mesh.updateMatrixWorld( true );
+
+		} );
+		data.updateTransforms();
+
+		// the children follow the origin, exponents and bounds of a node
+		const wordsPerNode = GPU_BYTES_PER_NODE / 4;
+		const isChildWord = ( v, i ) => i % wordsPerNode >= 10;
+		expect( nodes.filter( isChildWord ) ).toEqual( before.filter( isChildWord ) );
+		expect( nodes ).not.toEqual( before );
+
+		const objectInfo = data.getAllObjectInfo();
+		const found = new Set();
+		let contained = true;
+		const visit = node => {
+
+			for ( let i = 0; i < 4; i ++ ) {
+
+				const { box, low, high, kind, isUsed } = getPackedChild( nodes.buffer, node, i );
+				if ( ! isUsed ) continue;
+
+				if ( kind === 0 ) {
+
+					visit( low );
+
+				} else {
+
+					// allow for the bounds of the object being computed in f32
+					const objectIndex = ( low >>> 24 ) | ( ( high & 0x3fff ) << 8 );
+					const objectBox = new Box3().setFromObject( objectInfo[ objectIndex ].object, true );
+					contained = contained && box.expandByScalar( 1e-5 ).containsBox( objectBox );
+					found.add( objectIndex );
+
+				}
+
+			}
+
+		};
+
+		visit( 0 );
+		expect( contained ).toBe( true );
+		expect( found.size ).toBe( meshes.length );
+
+	} );
+
+	it( 'throws from getShapecastFn for "boundsOrderFn" and without a bounds callback.', () => {
+
+		const data = new BVHComputeData( new Mesh( new BoxGeometry() ) );
+		const options = { shapeStruct: 'vec3f', intersectRangeFn: () => {} };
+		expect( () => data.getShapecastFn( { ...options, intersectsBoundsFn: () => {}, boundsOrderFn: () => {} } ) ).toThrow( '"boundsOrderFn" has been replaced by "boundsDistanceFn"' );
+		expect( () => data.getShapecastFn( options ) ).toThrow( 'requires "intersectsBoundsFn" or "boundsDistanceFn"' );
+
+	} );
+
 	it( 'throws when the BVH is deeper than the traversal stack.', async () => {
 
-		// triangles spaced exponentially split off one at a time, giving a tree as deep as the count
-		const count = 80;
+		// triangles spaced exponentially split off one at a time, giving a tree as deep as the count,
+		// which packs into wide nodes a third as deep
+		const count = 270;
 		const positions = new Float32Array( count * 9 );
 		for ( let i = 0; i < count; i ++ ) {
 
-			const x = 2 ** i;
+			const x = 2 ** ( i - 149 );
 			positions.set( [ x, 0, 0, x, 1, 0, x, 0, 1 ], i * 9 );
 
 		}
 
 		const geometry = new BufferGeometry();
 		geometry.setAttribute( 'position', new BufferAttribute( positions, 3 ) );
-		geometry.boundsTree = new MeshBVH( geometry, { maxDepth: 100, targetLeafSize: 1 } );
+		geometry.boundsTree = new MeshBVH( geometry, { maxDepth: 300, targetLeafSize: 1 } );
 
 		const data = new BVHComputeData( new Mesh( geometry ) );
 		await expect( data.update() ).rejects.toThrow( 'BVH depth overruns the compute stack depth' );
+
+	} );
+
+	it( 'counts a stack entry for a node whose children are all leaves.', () => {
+
+		// two triangles in separate leaves of one wide node, which a ray hitting both pushes
+		const geometry = new BufferGeometry();
+		geometry.setAttribute( 'position', new BufferAttribute( new Float32Array( [ 0, 0, 0, 1, 0, 0, 0, 1, 0, 5, 0, 0, 6, 0, 0, 5, 1, 0 ] ), 3 ) );
+		const bvh = new MeshBVH( geometry, { targetLeafSize: 1 } );
+		expect( getPackedSubtreeInfo( bvh._roots[ 0 ] ) ).toEqual( { nodeCount: 1, stackDepth: 1 } );
+
+	} );
+
+	it( 'packs a BVH whose bounds have an area beyond the f32 range.', () => {
+
+		const bvh = new MeshBVH( new BoxGeometry( 3e19, 3e19, 3e19, 8, 8, 8 ) );
+		expect( getPackedSubtreeInfo( bvh._roots[ 0 ] ).nodeCount ).toBeGreaterThan( 0 );
 
 	} );
 
