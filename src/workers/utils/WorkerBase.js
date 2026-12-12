@@ -35,6 +35,7 @@ export class WorkerBase {
 		this.running = false;
 		this.worker = null;
 		this._disposed = false;
+		this._rejectTask = null;
 
 		// errors are surfaced through "generate"
 		this._workerPromise = this._loadWorker();
@@ -95,7 +96,7 @@ export class WorkerBase {
 
 		this.running = true;
 
-		const promise = this._workerPromise.then(
+		const task = this._workerPromise.then(
 			worker => this.runTask( worker, ...args ),
 			error => {
 
@@ -104,10 +105,19 @@ export class WorkerBase {
 			},
 		);
 
+		// a terminated worker never replies so "dispose" rejects the build directly
+		const promise = new Promise( ( resolve, reject ) => {
+
+			this._rejectTask = reject;
+			task.then( resolve, reject );
+
+		} );
+
 		// "finally" would return a second promise that rejects unhandled when the build fails
 		const onDone = () => {
 
 			this.running = false;
+			this._rejectTask = null;
 
 		};
 
@@ -125,6 +135,12 @@ export class WorkerBase {
 
 			this.worker.terminate();
 			this.worker = null;
+
+		}
+
+		if ( this._rejectTask ) {
+
+			this._rejectTask( new Error( `${ this.name }: Worker has been disposed.` ) );
 
 		}
 
