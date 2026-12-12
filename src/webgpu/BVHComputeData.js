@@ -156,12 +156,19 @@ export class BVHComputeData {
 	 * @param {boolean} [options.autogenerateBvh=true]
 	 * When true, a {@link MeshBVH} is automatically built for any object that does not
 	 * already have `geometry.boundsTree` set, using the `SAH` split strategy for faster GPU traversal.
+	 * @param {Function|null} [options.adjustPrimitiveBounds=null]
+	 * Optional callback `( object, instanceId, localBox, inverseMatrixWorld, target ) => void` to adjust the
+	 * top level bounds of each cluster, eg to contain a moving object over its full motion. `localBox` holds
+	 * the cluster bounds in the object's local space and `target` holds them in the scene frame, ready to be
+	 * expanded. Called whenever the top level bounds are written in `update` and `updateTransforms`, using
+	 * the callback set at the latest `update`.
 	 */
 	constructor( objects, options = {} ) {
 
 		const {
 			attributes = { position: 'vec4f' },
 			autogenerateBvh = true,
+			adjustPrimitiveBounds = null,
 		} = options;
 
 		// convert the arguments to a list of objects
@@ -176,6 +183,7 @@ export class BVHComputeData {
 		this._bvhCache = new Map();
 
 		this.autogenerateBvh = autogenerateBvh;
+		this.adjustPrimitiveBounds = adjustPrimitiveBounds;
 		this.attributes = attributes;
 		this.objects = objects;
 		this.bvh = null;
@@ -340,6 +348,7 @@ export class BVHComputeData {
 			strategy: SAH,
 			getBVH: ( object, instance ) => this._getBVHSync( object, instance, _range ),
 			primitiveLimit: total < 3 ? Infinity : 64,
+			adjustPrimitiveBounds: this.adjustPrimitiveBounds,
 		} );
 
 		// free any buffers from a previous update before swapping in the new ones
