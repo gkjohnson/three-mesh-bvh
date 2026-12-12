@@ -544,7 +544,12 @@ export function appendGeometryData( bvh, range, writeOffset, target, layout, bvh
 
 					if ( isBoneTransformed ) {
 
+						// normals and tangents are directions, so the bones' translation must not apply. A tangent's
+						// w is its handedness rather than a homogeneous coordinate, and is kept as is
+						const w = _vec.w;
+						_vec.w = 0;
 						mesh.applyBoneTransform( i + vertexStart, _vec );
+						_vec.w = w;
 
 					}
 
