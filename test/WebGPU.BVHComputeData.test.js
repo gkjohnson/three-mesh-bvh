@@ -14,6 +14,7 @@ import {
 	Skeleton,
 	SkinnedMesh,
 	TorusKnotGeometry,
+	Vector3,
 	Vector4,
 } from 'three';
 import { appendGeometryData, getAttributeLayout } from '../src/webgpu/utils/packBVHBufferUtils.js';
@@ -91,9 +92,17 @@ function getExpected( data, geometry, vertexStart, vertexCount, mesh = null ) {
 
 				}
 
-				if ( mesh && ( name === 'position' || name === 'normal' || name === 'tangent' ) ) {
+				if ( mesh && name === 'position' ) {
 
 					mesh.applyBoneTransform( i + vertexStart, vec );
+
+				} else if ( mesh && ( name === 'normal' || name === 'tangent' ) ) {
+
+					// directions are transformed without the bones' translation and keep their w
+					const w = vec.w;
+					vec.w = 0;
+					mesh.applyBoneTransform( i + vertexStart, vec );
+					vec.w = w;
 
 				}
 
@@ -162,6 +171,55 @@ describe.skipIf( ! IS_REVISION_185 )( 'BVHComputeData', () => {
 
 		expect( packed.slice( 0, writeOffset * stride ).every( v => v === 0 ) ).toBe( true );
 		expect( packed.slice( writeOffset * stride ) ).toEqual( getExpected( data, geometry, vertexStart, vertexCount, mesh ) );
+
+	} );
+
+	it( 'skins normals and tangents as directions, without the translation of the bones.', () => {
+
+		// every vertex follows one bone, which is rotated and moved away from its bind pose
+		const geometry = new BoxGeometry();
+		geometry.computeTangents();
+
+		const { position, normal, tangent } = geometry.attributes;
+		const count = position.count;
+		for ( let i = 0; i < count; i ++ ) {
+
+			tangent.setW( i, i % 2 === 0 ? 1 : - 1 );
+
+		}
+
+		geometry.setAttribute( 'skinIndex', new BufferAttribute( new Uint16Array( count * 4 ), 4 ) );
+		geometry.setAttribute( 'skinWeight', new BufferAttribute( new Float32Array( count * 4 ).map( ( v, i ) => i % 4 === 0 ? 1 : 0 ), 4 ) );
+
+		const bone = new Bone();
+		const mesh = new SkinnedMesh( geometry );
+		mesh.add( bone );
+		mesh.bind( new Skeleton( [ bone ] ) );
+		bone.position.set( 1, 2, 3 );
+		bone.rotation.set( 0.3, 0.5, 0.7 );
+		mesh.updateMatrixWorld( true );
+		mesh.skeleton.update();
+
+		const skinnedAttributes = { position: 'vec3f', normal: 'vec3f', tangent: 'vec4f' };
+		const data = new BVHComputeData( mesh, { attributes: skinnedAttributes } );
+		const layout = getAttributeLayout( skinnedAttributes );
+		const packed = new Float32Array( count * layout.stride );
+		appendGeometryData( { geometry, mesh }, { vertexStart: 0, vertexCount: count }, 0, packed, layout, data );
+
+		// the bone moves the positions, and only rotates the normals and tangents, as three.js' skinning shader does.
+		// The handedness in the tangent's w is unchanged
+		const expected = new Float32Array( count * layout.stride );
+		const vec = new Vector3();
+		for ( let i = 0; i < count; i ++ ) {
+
+			vec.fromBufferAttribute( position, i ).applyQuaternion( bone.quaternion ).add( bone.position ).toArray( expected, i * layout.stride );
+			vec.fromBufferAttribute( normal, i ).applyQuaternion( bone.quaternion ).toArray( expected, i * layout.stride + 3 );
+			vec.fromBufferAttribute( tangent, i ).applyQuaternion( bone.quaternion ).toArray( expected, i * layout.stride + 6 );
+			expected[ i * layout.stride + 9 ] = tangent.getW( i );
+
+		}
+
+		packed.forEach( ( value, i ) => expect( value ).toBeCloseTo( expected[ i ], 5 ) );
 
 	} );
 
