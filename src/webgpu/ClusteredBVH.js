@@ -14,6 +14,7 @@ const ROOT_INDEX_MASK = ( 1 << ROOT_INDEX_BITS ) - 1;
 
 const _inverseMatrix = /* @__PURE__ */ new Matrix4();
 const _box =/* @__PURE__ */ new Box3();
+const _localBox = /* @__PURE__ */ new Box3();
 const _matrix = /* @__PURE__ */ new Matrix4();
 
 export class ClusteredBVH extends BVH {
@@ -39,6 +40,12 @@ export class ClusteredBVH extends BVH {
 			matrixWorld: Array.isArray( root ) ? new Matrix4() : root.matrixWorld,
 			includeInstances: true,
 
+			// optional callback to adjust the bounds written for each cluster, eg so a moving object is contained
+			// over its full motion: ( object, instanceId, localBox, inverseMatrixWorld, target ) => void. "localBox"
+			// is the cluster in the object's local space and "target" already holds it in the frame of this bvh,
+			// which "inverseMatrixWorld" maps world space into.
+			adjustPrimitiveBounds: null,
+
 			// force 1 object per leaf
 			_strictLeafSize: 1,
 
@@ -56,6 +63,7 @@ export class ClusteredBVH extends BVH {
 		this.includeInstances = options.includeInstances;
 		this.primitiveLimit = options.primitiveLimit;
 		this.matrixWorld = options.matrixWorld;
+		this.adjustPrimitiveBounds = options.adjustPrimitiveBounds;
 
 		// local
 		this.bvhMap = new WeakMap();
@@ -161,8 +169,14 @@ export class ClusteredBVH extends BVH {
 
 		// the cluster node bounds are in the bvh's local space - transform them into the meta-bvh frame
 		// TODO: it would be best to not create a new float32array here over and over
-		arrayToBox( node32Index, new Float32Array( bvh._roots[ root ] ), _box );
-		_box.applyMatrix4( _matrix );
+		arrayToBox( node32Index, new Float32Array( bvh._roots[ root ] ), _localBox );
+		_box.copy( _localBox ).applyMatrix4( _matrix );
+
+		if ( this.adjustPrimitiveBounds ) {
+
+			this.adjustPrimitiveBounds( object, instanceId, _localBox, _inverseMatrix, _box );
+
+		}
 
 		const { min, max } = _box;
 

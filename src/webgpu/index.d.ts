@@ -1,4 +1,4 @@
-import { BufferGeometry, Matrix4, Object3D, Vector4 } from 'three';
+import { Box3, BufferGeometry, Matrix4, Object3D, Vector4 } from 'three';
 import { GeometryBVH, MeshBVH, SkinnedMeshBVH } from 'three-mesh-bvh';
 
 type ComputeDataObject = Object3D | BufferGeometry | GeometryBVH;
@@ -27,9 +27,18 @@ export interface AttributeLayout {
 	stride: number;
 }
 
+export type AdjustPrimitiveBoundsCallback = (
+	object: Object3D,
+	instanceId: number,
+	localBox: Box3,
+	inverseMatrixWorld: Matrix4,
+	target: Box3,
+) => void;
+
 export class BVHComputeData {
 
 	autogenerateBvh: boolean;
+	adjustPrimitiveBounds: AdjustPrimitiveBoundsCallback | null;
 	attributes: Record<string, string>;
 	attributeLayout: AttributeLayout | null;
 	objects: Object3D[];
@@ -58,6 +67,7 @@ export class BVHComputeData {
 	constructor( objects: ComputeDataObject | ComputeDataObject[], options?: {
 		attributes?: Record<string, string>;
 		autogenerateBvh?: boolean;
+		adjustPrimitiveBounds?: AdjustPrimitiveBoundsCallback | null;
 	} );
 
 	update(): Promise<void>;
