@@ -236,7 +236,8 @@ export function closestPointToGeometry/* @echo INDIRECT_STRING */(
 	ExtendedTrianglePool.releasePrimitive( triangle );
 	ExtendedTrianglePool.releasePrimitive( triangle2 );
 
-	if ( closestDistance === Infinity ) {
+	// A bounding box can intersect the threshold even when its triangles do not.
+	if ( closestDistance === Infinity || closestDistance > maxThreshold ) {
 
 		return null;
 

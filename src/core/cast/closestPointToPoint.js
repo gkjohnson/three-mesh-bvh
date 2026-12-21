@@ -64,7 +64,8 @@ export function closestPointToPoint(
 
 	);
 
-	if ( closestDistanceSq === Infinity ) return null;
+	// A bounding box can intersect the threshold even when its triangles do not.
+	if ( closestDistanceSq === Infinity || closestDistanceSq > maxThresholdSq ) return null;
 
 	const closestDistance = Math.sqrt( closestDistanceSq );
 
