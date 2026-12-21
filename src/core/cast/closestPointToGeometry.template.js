@@ -67,29 +67,20 @@ export function closestPointToGeometry/* @echo INDIRECT_STRING */(
 
 			intersectsBounds: ( box, isLeaf, score ) => {
 
-				if ( score < closestDistance && score < maxThreshold ) {
-
-					// if we know the triangles of this bounds will be intersected next then
-					// save the bounds to use during triangle checks.
-					if ( isLeaf ) {
-
-						obb2.min.copy( box.min );
-						obb2.max.copy( box.max );
-						obb2.needsUpdate = true;
-
-					}
-
-					return true;
-
-				}
-
-				return false;
+				return score < closestDistance && score < maxThreshold;
 
 			},
 
-			intersectsRange: ( offset, count ) => {
+			intersectsRange: ( offset, count, contained, depth, nodeIndex, box ) => {
 
 				if ( otherGeometry.boundsTree ) {
+
+					// save the bounds of the node being checked to use during triangle checks. This is done here
+					// rather than in "intersectsBounds" because a root that is a single leaf is passed directly to
+					// "intersectsRange" without "intersectsBounds" being called.
+					obb2.min.copy( box.min );
+					obb2.max.copy( box.max );
+					obb2.needsUpdate = true;
 
 					// if the other geometry has a bvh then use the accelerated path where we use shapecast to find
 					// the closest bounds in the other geometry to check.
