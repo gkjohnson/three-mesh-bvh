@@ -867,6 +867,23 @@ function runSuiteWithOptions( defaultOptions ) {
 
 		} );
 
+		it( 'should return the correct distance when a root of the bvh is a single leaf node.', () => {
+
+			const sphere = new SphereGeometry( 0.5, 128, 64 );
+			const box = new BoxGeometry( 0.1, 0.1, 0.1 );
+			sphere.boundsTree = new MeshBVH( sphere );
+			box.boundsTree = new MeshBVH( box );
+
+			// the box's near face is 0.005 away from the sphere
+			const boxInSphere = new Matrix4().makeTranslation( 0.555, 0, 0 );
+			const sphereInBox = boxInSphere.clone().invert();
+
+			expect( box.boundsTree.closestPointToGeometry( sphere, sphereInBox ).distance ).toBeCloseTo( 0.005, 5 );
+			expect( sphere.boundsTree.closestPointToGeometry( box, boxInSphere ).distance ).toBeCloseTo( 0.005, 5 );
+			expect( box.boundsTree.closestPointToGeometry( sphere, sphereInBox ).distance ).toBeCloseTo( 0.005, 5 );
+
+		} );
+
 		for ( let n of [ 4, 8, 16 ] ) {
 
 			it( `should handle case, n: ${n}`, () => {
