@@ -125,6 +125,27 @@ export class ExtendedTriangle extends Triangle {
 			this.degenerateSegment.start.copy( c );
 			this.degenerateSegment.end.copy( b );
 
+		} else if ( axis0.lengthSq() === 0 ) {
+
+			// the points are distinct but on one line, so the longest edge covers the triangle
+			this.isDegenerateIntoSegment = true;
+			if ( lengthAB >= lengthBC && lengthAB >= lengthCA ) {
+
+				this.degenerateSegment.start.copy( a );
+				this.degenerateSegment.end.copy( b );
+
+			} else if ( lengthBC >= lengthCA ) {
+
+				this.degenerateSegment.start.copy( b );
+				this.degenerateSegment.end.copy( c );
+
+			} else {
+
+				this.degenerateSegment.start.copy( c );
+				this.degenerateSegment.end.copy( a );
+
+			}
+
 		}
 
 		this.plane.setFromNormalAndCoplanarPoint( axis0, a );
