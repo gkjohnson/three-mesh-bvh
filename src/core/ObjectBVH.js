@@ -265,6 +265,10 @@ export class ObjectBVH extends BVH {
 					_geometry.attributes = object.geometry.attributes;
 					_geometry.setDrawRange( geometryRange.start, geometryRange.count );
 
+					// "Mesh.raycast" tests the bounding sphere first and only computes it when it's null, so
+					// set the one for this geometry since the proxy geometry is shared by all objects
+					_geometry.boundingSphere = object.getBoundingSphereAt( geometryId, _sphere );
+
 					_mesh.geometry = _geometry;
 					_mesh.material = object.material;
 
@@ -284,6 +288,7 @@ export class ObjectBVH extends BVH {
 					_mesh.material = null;
 					_geometry.index = null;
 					_geometry.attributes = null;
+					_geometry.boundingSphere = null;
 					_geometry.setDrawRange( 0, Infinity );
 
 				} else {
