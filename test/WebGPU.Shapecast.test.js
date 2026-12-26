@@ -1,5 +1,6 @@
 import puppeteer from 'puppeteer';
 import { createServer } from 'vite';
+import { Triangle, Vector3 } from 'three';
 
 // Opt in with BVH_WEBGPU_TESTS=1 npm test -- test/WebGPU.Shapecast.test.js.
 // These tests require a real hardware adapter, with no software fallback.
@@ -140,6 +141,36 @@ describe.skipIf( ! process.env.BVH_WEBGPU_TESTS )( 'WebGPU shapecast', () => {
 		expect( distA ).toBeCloseTo( 4.5, 5 );
 		expect( distB ).toBeCloseTo( 4, 5 );
 		expect( [ matchA, xA, zA, matchB, xB, zB ] ).toEqual( [ 1, 0.5, 0.5, 1, 1, 1 ] );
+		expect( errors ).toEqual( [] );
+
+	} );
+
+	it( 'matches Triangle.closestPointToPoint in every Voronoi region of an obtuse triangle', async () => {
+
+		// obtuse at "b", so a point beside the "bc" edge can also be past the "ab" edge
+		const triangle = new Triangle( new Vector3( 0, 0, 0 ), new Vector3( 4, 0, 0 ), new Vector3( 5, 1, 0 ) );
+		const points = [
+			[ - 1, - 1, 0.5 ], [ 4.5, - 1, 0.5 ], [ 6, 2, 0.5 ], // vertices a, b, c
+			[ 2, - 1, 0.5 ], [ 6, - 0.5, 0.5 ], [ 2, 2, 0.5 ], // edges ab, bc, ca
+			[ 3.5, 0.25, 1 ], // face
+		];
+		const barycoords = await page.evaluate(
+			( t, p ) => window.testClosestPointToTriangle( t, p ),
+			[ triangle.a, triangle.b, triangle.c ].flatMap( v => v.toArray() ), points.flat(),
+		);
+
+		const expected = new Vector3();
+		const actual = new Vector3();
+		points.forEach( ( point, i ) => {
+
+			const [ u, v, w ] = barycoords.slice( i * 3 );
+			triangle.closestPointToPoint( actual.fromArray( point ), expected );
+			actual.set( 0, 0, 0 ).addScaledVector( triangle.a, u ).addScaledVector( triangle.b, v ).addScaledVector( triangle.c, w );
+
+			// the shader works in f32
+			expect( actual.distanceTo( expected ), `point ${ point }` ).toBeLessThan( 1e-5 );
+
+		} );
 		expect( errors ).toEqual( [] );
 
 	} );

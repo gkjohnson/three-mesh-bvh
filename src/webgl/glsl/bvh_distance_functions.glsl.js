@@ -19,50 +19,82 @@ float dot2( vec3 v ) {
 
 }
 
-// implementation from https://www.shadertoy.com/view/ttfGWl, though method 2 has been removed
-// and is now available at this fork: https://www.shadertoy.com/view/WlB3zW
+// Voronoi region tests from Ericson's "Real-Time Collision Detection" (section 5.1.5), matching
+// Triangle.closestPointToPoint. The barycoord is output in v0, v1, v2 weight order.
 vec3 closestPointToTriangle( vec3 p, vec3 v0, vec3 v1, vec3 v2, out vec3 barycoord ) {
 
-    vec3 v10 = v1 - v0;
-    vec3 v21 = v2 - v1;
-    vec3 v02 = v0 - v2;
+	vec3 ab = v1 - v0;
+	vec3 ac = v2 - v0;
 
-	vec3 p0 = p - v0;
-	vec3 p1 = p - v1;
-	vec3 p2 = p - v2;
+	// vertex region of v0
+	vec3 ap = p - v0;
+	float d1 = dot( ab, ap );
+	float d2 = dot( ac, ap );
+	if ( d1 <= 0.0 && d2 <= 0.0 ) {
 
-    vec3 nor = cross( v10, v02 );
-
-    // method 2, in barycentric space
-    vec3  q = cross( nor, p0 );
-    float d = 1.0 / dot2( nor );
-    float u = d * dot( q, v02 );
-    float v = d * dot( q, v10 );
-    float w = 1.0 - u - v;
-
-	if( u < 0.0 ) {
-
-		w = clamp( dot( p2, v02 ) / dot2( v02 ), 0.0, 1.0 );
-		u = 0.0;
-		v = 1.0 - w;
-
-	} else if( v < 0.0 ) {
-
-		u = clamp( dot( p0, v10 ) / dot2( v10 ), 0.0, 1.0 );
-		v = 0.0;
-		w = 1.0 - u;
-
-	} else if( w < 0.0 ) {
-
-		v = clamp( dot( p1, v21 ) / dot2( v21 ), 0.0, 1.0 );
-		w = 0.0;
-		u = 1.0 - v;
+		barycoord = vec3( 1.0, 0.0, 0.0 );
+		return v0;
 
 	}
 
-	// output the barycoord in v0, v1, v2 weight order
-	barycoord = vec3( w, u, v );
-    return u * v1 + v * v2 + w * v0;
+	// vertex region of v1
+	vec3 bp = p - v1;
+	float d3 = dot( ab, bp );
+	float d4 = dot( ac, bp );
+	if ( d3 >= 0.0 && d4 <= d3 ) {
+
+		barycoord = vec3( 0.0, 1.0, 0.0 );
+		return v1;
+
+	}
+
+	// edge region of v0 - v1
+	float vc = d1 * d4 - d3 * d2;
+	if ( vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 ) {
+
+		float v = d1 / ( d1 - d3 );
+		barycoord = vec3( 1.0 - v, v, 0.0 );
+		return v0 + ab * v;
+
+	}
+
+	// vertex region of v2
+	vec3 cp = p - v2;
+	float d5 = dot( ab, cp );
+	float d6 = dot( ac, cp );
+	if ( d6 >= 0.0 && d5 <= d6 ) {
+
+		barycoord = vec3( 0.0, 0.0, 1.0 );
+		return v2;
+
+	}
+
+	// edge region of v0 - v2
+	float vb = d5 * d2 - d1 * d6;
+	if ( vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 ) {
+
+		float w = d2 / ( d2 - d6 );
+		barycoord = vec3( 1.0 - w, 0.0, w );
+		return v0 + ac * w;
+
+	}
+
+	// edge region of v1 - v2
+	float va = d3 * d6 - d5 * d4;
+	if ( va <= 0.0 && ( d4 - d3 ) >= 0.0 && ( d5 - d6 ) >= 0.0 ) {
+
+		float w = ( d4 - d3 ) / ( ( d4 - d3 ) + ( d5 - d6 ) );
+		barycoord = vec3( 0.0, 1.0 - w, w );
+		return v1 + ( v2 - v1 ) * w;
+
+	}
+
+	// face region
+	float denom = 1.0 / ( va + vb + vc );
+	float v = vb * denom;
+	float w = vc * denom;
+	barycoord = vec3( 1.0 - v - w, v, w );
+	return v0 + ab * v + ac * w;
 
 }
 

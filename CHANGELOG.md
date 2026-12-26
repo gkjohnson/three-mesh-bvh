@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+### Fixed
+- BVHComputeData: The tangents of a posed SkinnedMesh including the bones' translation.
+
+## [0.10.1] - 2026-12-10
+### Fixed
+- wgslTagFn: Reading a function call's type before the function node is set up throwing an error.
+- LineLoopBVH: Closing the loop to the vertex after the draw range rather than its first vertex.
+- BVHComputeData: Meshes with morph targets being written in their base shape.
+- LineBVH: Building with an empty range throwing an error.
+
 ## [0.10.0] - 2026-11-24
 ### Added
 - GenerateMeshBVHWorker, ParallelMeshBVHWorker: Fall back to a pre-bundled copy of the worker script, loaded through a blob url, when the worker module fails to load, such as when the library is loaded from a CDN. Jobs are sent once the worker has loaded so a failed load no longer leaves the geometry buffers detached.
