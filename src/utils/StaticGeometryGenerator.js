@@ -466,8 +466,13 @@ export class StaticGeometryGenerator {
 	 * Takes an array of object hierarchies to bake into a single static geometry.
 	 *
 	 * @param {Object3D|Array<Object3D>} meshes
+	 * @param {Object} [options]
+	 * @param {boolean} [options.recursive=true] - Whether to include the visible descendants of the
+	 * provided objects. If false then only the provided objects themselves are used.
 	 */
-	constructor( meshes ) {
+	constructor( meshes, options = {} ) {
+
+		const { recursive = true } = options;
 
 		if ( ! Array.isArray( meshes ) ) {
 
@@ -476,17 +481,27 @@ export class StaticGeometryGenerator {
 		}
 
 		const finalMeshes = [];
+		const collectMesh = object => {
+
+			if ( object.isMesh ) {
+
+				finalMeshes.push( object );
+
+			}
+
+		};
+
 		meshes.forEach( object => {
 
-			object.traverseVisible( c => {
+			if ( recursive ) {
 
-				if ( c.isMesh ) {
+				object.traverseVisible( collectMesh );
 
-					finalMeshes.push( c );
+			} else if ( object.visible ) {
 
-				}
+				collectMesh( object );
 
-			} );
+			}
 
 		} );
 
