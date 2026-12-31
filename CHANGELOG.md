@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 ## Unreleased
 ### Fixed
 - BVHComputeData: The tangents of a posed SkinnedMesh including the bones' translation.
+- SkinnedMeshBVH: Raycasts returning the unposed normal with three.js r188 and later, which returns the posed one.
 
 ## [0.10.1] - 2026-12-10
 ### Fixed

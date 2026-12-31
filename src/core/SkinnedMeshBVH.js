@@ -14,6 +14,9 @@ const _localPoint = /* @__PURE__ */ new Vector3();
 const _vec = /* @__PURE__ */ new Vector3();
 const _axes = [ 'x', 'y', 'z' ];
 
+// three.js r188 raycasts return the posed normal (mrdoob/three.js#35969)
+const IS_GT_REVISION_188 = parseInt( REVISION ) >= 188;
+
 const IS_GT_REVISION_169 = parseInt( REVISION ) >= 169;
 const IS_LT_REVISION_161 = parseInt( REVISION ) <= 161;
 
@@ -321,9 +324,20 @@ export class SkinnedMeshBVH extends GeometryBVH {
 
 					if ( normal ) {
 
-						_normalA.fromBufferAttribute( normal, ai );
-						_normalB.fromBufferAttribute( normal, bi );
-						_normalC.fromBufferAttribute( normal, ci );
+						if ( IS_GT_REVISION_188 ) {
+
+							const { mesh } = this;
+							mesh.getVertexAttribute( 'normal', ai, _normalA );
+							mesh.getVertexAttribute( 'normal', bi, _normalB );
+							mesh.getVertexAttribute( 'normal', ci, _normalC );
+
+						} else {
+
+							_normalA.fromBufferAttribute( normal, ai );
+							_normalB.fromBufferAttribute( normal, bi );
+							_normalC.fromBufferAttribute( normal, ci );
+
+						}
 
 						hit.normal = new Vector3();
 						const resNormal = Triangle.getInterpolation( _localPoint, tri.a, tri.b, tri.c, _normalA, _normalB, _normalC, hit.normal );
