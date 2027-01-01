@@ -1,4 +1,4 @@
-import { SkinnedMesh, AnimationMixer, Raycaster, MeshBasicMaterial } from 'three';
+import { SkinnedMesh, AnimationMixer, Raycaster, MeshBasicMaterial, Mesh, SphereGeometry, BufferAttribute } from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { validateBounds, SkinnedMeshBVH } from 'three-mesh-bvh';
 import { skinnedMeshAcceleratedRaycast } from '../example/src/BVHRaycastUtils.js';
@@ -25,6 +25,54 @@ runTestMatrix( {
 	describe( `Running with Options: { ${ desc } }`, () => runSuiteWithOptions( options ) );
 
 } );
+
+runTestMatrix( {
+	indirect: [ false, true ],
+}, ( desc, options ) => {
+
+	it( `should match the three.js raycast of a mesh with morph targets with { ${ desc } }`, () => {
+
+		const geometry = new SphereGeometry( 1, 16, 12 );
+		geometry.setAttribute( 'uv1', geometry.attributes.uv.clone() );
+
+		// use a different offset per attribute so mixing them up fails
+		const { position, normal, uv, uv1 } = geometry.attributes;
+		geometry.morphAttributes.position = [ createMorphAttribute( position, 0.1 ) ];
+		geometry.morphAttributes.normal = [ createMorphAttribute( normal, 0.2 ) ];
+		geometry.morphAttributes.uv = [ createMorphAttribute( uv, 0.3 ) ];
+		geometry.morphAttributes.uv1 = [ createMorphAttribute( uv1, 0.4 ) ];
+
+		const mesh = new Mesh( geometry, new MeshBasicMaterial() );
+		mesh.morphTargetInfluences[ 0 ] = 0.5;
+
+		const bvh = new SkinnedMeshBVH( mesh, options );
+		const raycaster = new Raycaster();
+		let hitCount = 0;
+		for ( let i = 0; i < 100; i ++ ) {
+
+			const { origin, direction } = raycaster.ray;
+			origin.setFromSphericalCoords( 3, Math.PI * ( i + 0.5 ) / 100, i );
+			direction.copy( origin ).negate().normalize();
+
+			const ogHits = raycaster.intersectObject( mesh );
+			const bvhHits = bvh.raycastObject3D( mesh, raycaster ).sort( ( a, b ) => a.distance - b.distance );
+			expect( bvhHits ).toEqual( ogHits );
+			hitCount += ogHits.length;
+
+		}
+
+		expect( hitCount ).toBeGreaterThan( 0 );
+
+	} );
+
+} );
+
+function createMorphAttribute( attribute, scale ) {
+
+	const array = attribute.array.map( ( v, i ) => v + scale * Math.sin( i ) );
+	return new BufferAttribute( array, attribute.itemSize );
+
+}
 
 function loadModel() {
 
