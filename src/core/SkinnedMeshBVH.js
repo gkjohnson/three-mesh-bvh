@@ -14,6 +14,9 @@ const _localPoint = /* @__PURE__ */ new Vector3();
 const _vec = /* @__PURE__ */ new Vector3();
 const _axes = [ 'x', 'y', 'z' ];
 
+// three.js r188 raycasts return the posed uvs and normal (mrdoob/three.js#35969)
+const IS_GT_REVISION_188 = parseInt( REVISION ) >= 188;
+
 const IS_GT_REVISION_169 = parseInt( REVISION ) >= 169;
 const IS_LT_REVISION_161 = parseInt( REVISION ) <= 161;
 
@@ -246,7 +249,7 @@ export class SkinnedMeshBVH extends GeometryBVH {
 					}
 
 					// get the vertex indices
-					const { geometry } = this;
+					const { mesh, geometry } = this;
 					const { index } = geometry;
 					const actualTri = this.resolvePrimitiveIndex( triIndex );
 					const triOffset = actualTri * 3;
@@ -296,9 +299,9 @@ export class SkinnedMeshBVH extends GeometryBVH {
 
 					if ( uv ) {
 
-						_uvA.fromBufferAttribute( uv, ai );
-						_uvB.fromBufferAttribute( uv, bi );
-						_uvC.fromBufferAttribute( uv, ci );
+						getVertexAttribute( mesh, 'uv', ai, _uvA );
+						getVertexAttribute( mesh, 'uv', bi, _uvB );
+						getVertexAttribute( mesh, 'uv', ci, _uvC );
 
 						hit.uv = new Vector2();
 						const resUv = Triangle.getInterpolation( _localPoint, tri.a, tri.b, tri.c, _uvA, _uvB, _uvC, hit.uv );
@@ -308,9 +311,9 @@ export class SkinnedMeshBVH extends GeometryBVH {
 
 					if ( uv1 ) {
 
-						_uvA.fromBufferAttribute( uv1, ai );
-						_uvB.fromBufferAttribute( uv1, bi );
-						_uvC.fromBufferAttribute( uv1, ci );
+						getVertexAttribute( mesh, 'uv1', ai, _uvA );
+						getVertexAttribute( mesh, 'uv1', bi, _uvB );
+						getVertexAttribute( mesh, 'uv1', ci, _uvC );
 
 						hit.uv1 = new Vector2();
 						const resUv1 = Triangle.getInterpolation( _localPoint, tri.a, tri.b, tri.c, _uvA, _uvB, _uvC, hit.uv1 );
@@ -321,9 +324,9 @@ export class SkinnedMeshBVH extends GeometryBVH {
 
 					if ( normal ) {
 
-						_normalA.fromBufferAttribute( normal, ai );
-						_normalB.fromBufferAttribute( normal, bi );
-						_normalC.fromBufferAttribute( normal, ci );
+						getVertexAttribute( mesh, 'normal', ai, _normalA );
+						getVertexAttribute( mesh, 'normal', bi, _normalB );
+						getVertexAttribute( mesh, 'normal', ci, _normalC );
 
 						hit.normal = new Vector3();
 						const resNormal = Triangle.getInterpolation( _localPoint, tri.a, tri.b, tri.c, _normalA, _normalB, _normalC, hit.normal );
@@ -359,6 +362,21 @@ export class SkinnedMeshBVH extends GeometryBVH {
 		}
 
 		return intersects;
+
+	}
+
+}
+
+// reads the attribute value as the three.js version in use does when raycasting
+function getVertexAttribute( mesh, name, index, target ) {
+
+	if ( IS_GT_REVISION_188 ) {
+
+		mesh.getVertexAttribute( name, index, target );
+
+	} else {
+
+		target.fromBufferAttribute( mesh.geometry.attributes[ name ], index );
 
 	}
 
