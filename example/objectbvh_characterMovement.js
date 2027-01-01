@@ -315,6 +315,7 @@ function updatePlayer( delta ) {
 	// Calculate walk direction relative to the camera
 	const walkDirection = _walkDirection
 		.set( Number( keys.rgt ) - Number( keys.lft ), 0, Number( keys.bkd ) - Number( keys.fwd ) )
+		.normalize()
 		.applyAxisAngle( _upVector, controls.getAzimuthalAngle() )
 		.multiplyScalar( params.playerSpeed * delta );
 
