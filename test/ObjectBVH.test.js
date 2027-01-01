@@ -154,6 +154,36 @@ function runSuiteWithOptions( options ) {
 
 }
 
+it.skipIf( parseInt( REVISION ) < 169 )( 'should raycast every BatchedMesh with its own bounds.', () => {
+
+	// two BatchedMeshes that do not overlap
+	const scene = new Scene();
+	for ( let i = 0; i < 2; i ++ ) {
+
+		const geometry = new BoxGeometry();
+		geometry.translate( i * 10, 0, 0 );
+
+		const batchedMesh = new BatchedMesh( 1, 24, 36, new MeshBasicMaterial() );
+		batchedMesh.addInstance( batchedMesh.addGeometry( geometry ) );
+		scene.add( batchedMesh );
+
+	}
+
+	const bvh = new ObjectBVH( scene );
+	const raycaster = new Raycaster();
+	for ( let i = 0; i < 2; i ++ ) {
+
+		raycaster.ray.origin.set( i * 10 + 0.1, 0.2, 5 );
+		raycaster.ray.direction.set( 0, 0, - 1 );
+
+		const hits = bvh.raycast( raycaster );
+		expect( hits ).toHaveLength( 1 );
+		expect( hits ).toEqual( raycaster.intersectObject( scene ) );
+
+	}
+
+} );
+
 function randomizeMatrix( target ) {
 
 	_position.set(
