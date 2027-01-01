@@ -11,15 +11,28 @@ closestPointToTriangle: FunctionNode
 
 WGSL function node that finds the closest point on a triangle to `p` and returns the barycoord.
 
+### .getIntersectRayTriangleFn
+
+```js
+getIntersectRayTriangleFn( struct : StructTypeNode = rayStruct ) : FunctionNode
+```
+
+Builds a WGSL function node that tests a ray against a single triangle and returns an
+[rayIntersectionResultStruct](#rayintersectionresultstruct) result. Useful when writing a custom `intersectRangeFn`
+for [BVHComputeData#getShapecastFn](#getshapecastfn).
+
+The struct must provide `origin` and `direction`. It defaults to [rayStruct](#raystruct), and a
+custom struct can carry extra per-ray values so a traversal does not have to rebuild a
+[rayStruct](#raystruct) for every triangle.
+
 ### intersectRayTriangle
 
 ```js
 intersectRayTriangle: FunctionNode
 ```
 
-WGSL function node that tests a ray against a single triangle and returns an
-[rayIntersectionResultStruct](#rayintersectionresultstruct) result. Useful when writing a custom `intersectRangeFn`
-for [BVHComputeData#getShapecastFn](#getshapecastfn).
+WGSL function node that tests [rayStruct](#raystruct) against a single triangle.
+Equivalent to `getIntersectRayTriangleFn()`.
 
 ### ndcToCameraRay
 

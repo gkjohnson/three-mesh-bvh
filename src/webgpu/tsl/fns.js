@@ -1,4 +1,4 @@
-/** @import { FunctionNode } from 'three/tsl'; */
+/** @import { FunctionNode, StructTypeNode } from 'three/tsl'; */
 import { wgslTagFn } from '../nodes/WGSLTagFnNode.js';
 import { rayIntersectionResultStruct, rayStruct } from './structs.js';
 
@@ -88,15 +88,22 @@ export const closestPointToTriangle = wgslTagFn/* wgsl */`
 `;
 
 /**
- * WGSL function node that tests a ray against a single triangle and returns an
+ * Builds a WGSL function node that tests a ray against a single triangle and returns an
  * {@link rayIntersectionResultStruct} result. Useful when writing a custom `intersectRangeFn`
  * for {@link BVHComputeData#getShapecastFn}.
- * @type {FunctionNode}
+ *
+ * The struct must provide `origin` and `direction`. It defaults to {@link rayStruct}, and a
+ * custom struct can carry extra per-ray values so a traversal does not have to rebuild a
+ * {@link rayStruct} for every triangle.
+ * @param {StructTypeNode} [struct=rayStruct]
+ * @returns {FunctionNode}
  * @section TSL Functions
  */
-export const intersectRayTriangle = wgslTagFn/* wgsl */ `
+export function getIntersectRayTriangleFn( struct = rayStruct ) {
+
+	return wgslTagFn/* wgsl */ `
 	// fn
-	fn intersectRayTriangle( ray: ${ rayStruct }, a: vec3f, b: vec3f, c: vec3f, threshold: f32 ) -> ${ rayIntersectionResultStruct } {
+	fn intersectRayTriangle( ray: ${ struct }, a: vec3f, b: vec3f, c: vec3f, threshold: f32 ) -> ${ rayIntersectionResultStruct } {
 
 		const DET_EPSILON = 1e-15;
 
@@ -151,6 +158,16 @@ export const intersectRayTriangle = wgslTagFn/* wgsl */ `
 
 	}
 `;
+
+}
+
+/**
+ * WGSL function node that tests {@link rayStruct} against a single triangle.
+ * Equivalent to `getIntersectRayTriangleFn()`.
+ * @type {FunctionNode}
+ * @section TSL Functions
+ */
+export const intersectRayTriangle = getIntersectRayTriangleFn();
 
 /**
  * WGSL function node that builds a camera ray (origin + direction) from an NDC coordinate,

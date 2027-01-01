@@ -118,6 +118,7 @@ export const pointQueryResultStruct: unknown;
 
 // functions
 export const closestPointToTriangle: unknown;
+export function getIntersectRayTriangleFn( rayStruct?: unknown ): unknown;
 export const intersectRayTriangle: unknown;
 export const ndcToCameraRay: unknown;
 
