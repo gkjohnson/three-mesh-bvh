@@ -334,6 +334,45 @@ describe( 'Triangle Intersections', () => {
 
 	} );
 
+	// see issue #1061
+	it( 'should treat a triangle with distinct collinear points as a segment', () => {
+
+		const points = [ new Vector3( 0, 0, 0 ), new Vector3( 10, 0, 0 ), new Vector3( 20, 0, 0 ) ];
+		const other = new ExtendedTriangle();
+		for ( const [ i0, i1, i2 ] of [[ 0, 1, 2 ], [ 1, 2, 0 ], [ 2, 0, 1 ]] ) {
+
+			t1.setFromPointsAndIndices( points, i0, i1, i2 );
+			t1.needsUpdate = true;
+			t1.update();
+
+			expect( t1.isDegenerateIntoSegment ).toBe( true );
+			expect( t1.degenerateSegment.distance() ).toBe( 20 );
+
+			// parallel segment
+			other.a.set( 0, 200, 0 );
+			other.b.set( 10, 200, 0 );
+			other.c.set( 20, 200, 0 );
+			other.needsUpdate = true;
+			expect( t1.intersectsTriangle( other ) ).toBe( false );
+			expect( t1.distanceToTriangle( other ) ).toBe( 200 );
+
+			// triangle beside the segment, and crossed by it
+			other.a.set( 15, 1, - 1 );
+			other.b.set( 15, 1, 1 );
+			other.c.set( 15, 3, 0 );
+			other.needsUpdate = true;
+			expect( t1.intersectsTriangle( other ) ).toBe( false );
+			expect( t1.distanceToTriangle( other ) ).toBe( 1 );
+
+			other.a.y = other.b.y = - 1;
+			other.needsUpdate = true;
+			expect( t1.intersectsTriangle( other ) ).toBe( true );
+			expect( t1.distanceToTriangle( other ) ).toBe( 0 );
+
+		}
+
+	} );
+
 } );
 
 describe( 'Triangle Intersection line', () => {
