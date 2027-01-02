@@ -450,6 +450,10 @@ export class OrientedBox {
 
 }
 
+export interface StaticGeometryGeneratorOptions {
+	recursive?: boolean;
+}
+
 export class StaticGeometryGenerator {
 
 	meshes: Array<Mesh>;
@@ -457,7 +461,7 @@ export class StaticGeometryGenerator {
 	attributes : Array<string>;
 	applyWorldTransforms : boolean;
 
-	constructor( objects : Array<Object3D> | Object3D );
+	constructor( objects : Array<Object3D> | Object3D, options? : StaticGeometryGeneratorOptions );
 	getMaterials() : Array<Material>;
 	generate( target? : BufferGeometry ) : BufferGeometry;
 
