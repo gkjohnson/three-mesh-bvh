@@ -111,16 +111,9 @@ export function closestPointToGeometry/* @echo INDIRECT_STRING */(
 
 							for ( let i2 = otherOffset, l2 = otherOffset + otherCount; i2 < l2; i2 ++ ) {
 
-								/* @if INDIRECT */
-
+								// the other bvh may be indirect even if this one is not
 								const ti2 = otherBvh.resolveTriangleIndex( i2 );
 								setTriangle( triangle2, 3 * ti2, otherIndex, otherPos );
-
-								/* @else */
-
-								setTriangle( triangle2, 3 * i2, otherIndex, otherPos );
-
-								/* @endif */
 								triangle2.a.applyMatrix4( geometryToBvh );
 								triangle2.b.applyMatrix4( geometryToBvh );
 								triangle2.c.applyMatrix4( geometryToBvh );
@@ -128,16 +121,17 @@ export function closestPointToGeometry/* @echo INDIRECT_STRING */(
 
 								for ( let i = offset, l = offset + count; i < l; i ++ ) {
 
+									let ti;
 									/* @if INDIRECT */
 
-									const ti = bvh.resolveTriangleIndex( i );
-									setTriangle( triangle, 3 * ti, index, pos );
+									ti = bvh.resolveTriangleIndex( i );
 
 									/* @else */
 
-									setTriangle( triangle, 3 * i, index, pos );
+									ti = i;
 
 									/* @endif */
+									setTriangle( triangle, 3 * ti, index, pos );
 									triangle.needsUpdate = true;
 
 									const dist = triangle.distanceToTriangle( triangle2, tempTarget1, tempTarget2 );
@@ -152,8 +146,8 @@ export function closestPointToGeometry/* @echo INDIRECT_STRING */(
 										}
 
 										closestDistance = dist;
-										closestDistanceTriIndex = i;
-										closestDistanceOtherTriIndex = i2;
+										closestDistanceTriIndex = ti;
+										closestDistanceOtherTriIndex = ti2;
 
 									}
 
@@ -185,16 +179,17 @@ export function closestPointToGeometry/* @echo INDIRECT_STRING */(
 
 						for ( let i = offset, l = offset + count; i < l; i ++ ) {
 
+							let ti;
 							/* @if INDIRECT */
 
-							const ti = bvh.resolveTriangleIndex( i );
-							setTriangle( triangle, 3 * ti, index, pos );
+							ti = bvh.resolveTriangleIndex( i );
 
 							/* @else */
 
-							setTriangle( triangle, 3 * i, index, pos );
+							ti = i;
 
 							/* @endif */
+							setTriangle( triangle, 3 * ti, index, pos );
 							triangle.needsUpdate = true;
 
 							const dist = triangle.distanceToTriangle( triangle2, tempTarget1, tempTarget2 );
@@ -209,7 +204,7 @@ export function closestPointToGeometry/* @echo INDIRECT_STRING */(
 								}
 
 								closestDistance = dist;
-								closestDistanceTriIndex = i;
+								closestDistanceTriIndex = ti;
 								closestDistanceOtherTriIndex = i2;
 
 							}

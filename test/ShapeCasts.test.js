@@ -16,6 +16,7 @@ import {
 	BoxGeometry,
 	FrontSide,
 	BackSide,
+	Triangle,
 } from 'three';
 import {
 	MeshBVH as _MeshBVH,
@@ -890,6 +891,44 @@ function runSuiteWithOptions( defaultOptions ) {
 				const point2 = target2.point.applyMatrix4( matrix );
 				const dist = point1.distanceTo( point2 );
 				expect( dist ).toBeCloseTo( 1, 1 );
+
+			} );
+
+		}
+
+		for ( const otherIndirect of [ null, false, true ] ) {
+
+			const otherDesc = otherIndirect === null ? 'without a bounds tree' : `with indirect: ${ otherIndirect }`;
+			it( `should return the closest triangles to another geometry ${ otherDesc }`, () => {
+
+				const geometry = new SphereGeometry( 1, 20, 20 );
+				const otherGeometry = new TorusGeometry( 1, 0.3, 10, 20 );
+				const bvh = new MeshBVH( geometry );
+				if ( otherIndirect !== null ) {
+
+					otherGeometry.boundsTree = new MeshBVH( otherGeometry, { indirect: otherIndirect } );
+
+				}
+
+				// the closest points are the top of the sphere and the bottom of the torus
+				const matrix = new Matrix4().makeTranslation( 0, 3, 0 );
+				const target1 = {};
+				const target2 = {};
+				bvh.closestPointToGeometry( otherGeometry, matrix, target1, target2 );
+				expect( target1.distance ).toBeCloseTo( 0.7, 5 );
+
+				// the returned points must lie on the returned triangles
+				const expectPointOnTriangle = ( { index, attributes }, { point, faceIndex } ) => {
+
+					const i = 3 * faceIndex;
+					const triangle = new Triangle();
+					triangle.setFromAttributeAndIndices( attributes.position, index.getX( i ), index.getX( i + 1 ), index.getX( i + 2 ) );
+					expect( triangle.closestPointToPoint( point, new Vector3() ).distanceTo( point ) ).toBeCloseTo( 0, 5 );
+
+				};
+
+				expectPointOnTriangle( geometry, target1 );
+				expectPointOnTriangle( otherGeometry, target2 );
 
 			} );
 
