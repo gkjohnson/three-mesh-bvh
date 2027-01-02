@@ -799,7 +799,38 @@ function runSuiteWithOptions( defaultOptions ) {
 
 		} );
 
-		it.todo( 'should check the the cases where other geo has and doesn\'t have a bvh' );
+		it( 'should return the same distance if the other geometry has a bvh and the matrix has a scale.', () => {
+
+			const bvh = new MeshBVH( new SphereGeometry( 1, 20, 20 ) );
+			const otherGeometry = new TorusGeometry( 100, 30, 8, 16 );
+			const otherWithBvh = otherGeometry.clone();
+			otherWithBvh.boundsTree = new MeshBVH( otherWithBvh );
+
+			const matrix = new Matrix4();
+			const position = new Vector3();
+			const quaternion = new Quaternion();
+			for ( const scale of [ new Vector3( 0.01, 0.01, 0.01 ), new Vector3( 0.01, 0.02, 0.015 ) ] ) {
+
+				let maxError = 0;
+				for ( let i = 0; i < 8; i ++ ) {
+
+					const angle = i * Math.PI / 4;
+					position.set( 3 * Math.cos( angle ), 3 * Math.sin( angle ), 1 );
+					quaternion.setFromAxisAngle( new Vector3( 1, 0, 0 ), angle + 0.5 );
+					matrix.compose( position, quaternion, scale );
+
+					// without a bvh every triangle of the other geometry is checked
+					const expected = bvh.closestPointToGeometry( otherGeometry, matrix );
+					const result = bvh.closestPointToGeometry( otherWithBvh, matrix );
+					maxError = Math.max( maxError, Math.abs( result.distance - expected.distance ) );
+
+				}
+
+				expect( maxError ).toBeLessThan( 1e-5 );
+
+			}
+
+		} );
 
 		it( 'should return the radius if reduced to a point at the center of the geometry', () => {
 

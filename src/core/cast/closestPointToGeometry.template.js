@@ -7,6 +7,7 @@ import { ExtendedTrianglePool } from '../../utils/ExtendedTrianglePool.js';
 const tempMatrix = /* @__PURE__ */ new Matrix4();
 const obb = /* @__PURE__ */ new OrientedBox();
 const obb2 = /* @__PURE__ */ new OrientedBox();
+const obb3 = /* @__PURE__ */ new OrientedBox();
 const temp1 = /* @__PURE__ */ new Vector3();
 const temp2 = /* @__PURE__ */ new Vector3();
 const temp3 = /* @__PURE__ */ new Vector3();
@@ -55,7 +56,7 @@ export function closestPointToGeometry/* @echo INDIRECT_STRING */(
 	let closestDistanceTriIndex = null;
 	let closestDistanceOtherTriIndex = null;
 	tempMatrix.copy( geometryToBvh ).invert();
-	obb2.matrix.copy( tempMatrix );
+	obb3.matrix.copy( geometryToBvh );
 	bvh.shapecast(
 		{
 
@@ -97,7 +98,12 @@ export function closestPointToGeometry/* @echo INDIRECT_STRING */(
 					return otherBvh.shapecast( {
 						boundsTraverseOrder: box => {
 
-							return obb2.distanceToBox( box );
+							// measure the distance in the frame of this BVH, like the distance between the triangles,
+							// because the matrix can have a scale.
+							obb3.min.copy( box.min );
+							obb3.max.copy( box.max );
+							obb3.needsUpdate = true;
+							return obb3.distanceToBox( obb2 );
 
 						},
 
