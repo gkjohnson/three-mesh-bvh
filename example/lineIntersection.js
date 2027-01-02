@@ -3,11 +3,13 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GUI } from 'three/examples/jsm/libs/lil-gui.module.min.js';
 import Stats from 'three/examples/jsm/libs/stats.module.js';
 import {
-	acceleratedRaycast, computeBoundsTree, disposeBoundsTree, LineBVH, BVHHelper,
+	acceleratedRaycast, computeBoundsTree, disposeBoundsTree, LineBVH, LineLoopBVH, LineSegmentsBVH, BVHHelper,
 	SAH, CENTER, AVERAGE,
 } from 'three-mesh-bvh';
 
 THREE.Line.prototype.raycast = acceleratedRaycast;
+THREE.LineLoop.prototype.raycast = acceleratedRaycast;
+THREE.LineSegments.prototype.raycast = acceleratedRaycast;
 THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
 THREE.BufferGeometry.prototype.disposeBoundsTree = disposeBoundsTree;
 
@@ -19,6 +21,8 @@ const params = {
 	useBVH: true,
 	strategy: 0,
 	indirect: false,
+	lineType: 'Line',
+	raycastThreshold: 0.01,
 };
 
 let renderer, camera, scene, controls, stats, outputContainer;
@@ -54,7 +58,7 @@ function init() {
 
 	// raycaster
 	raycaster = new THREE.Raycaster();
-	raycaster.params.Line.threshold = 0.01;
+	raycaster.params.Line.threshold = params.raycastThreshold;
 	mouse = new THREE.Vector2();
 
 	// collision sphere
@@ -70,16 +74,7 @@ function init() {
 	document.body.appendChild( stats.dom );
 
 	// generate initial geometry
-	line = new THREE.Line( generateGeometry(), new THREE.LineBasicMaterial( {
-		vertexColors: true,
-		linewidth: 2,
-	} ) );
-
-	helper = new BVHHelper( line, params.displayDepth );
-
-	scene.add( line, helper );
-
-	updateBVH();
+	createLine();
 
 	// GUI
 	const gui = new GUI();
@@ -101,6 +96,12 @@ function init() {
 	helperFolder.open();
 
 	const linesFolder = gui.addFolder( 'lines' );
+	linesFolder.add( params, 'lineType', [ 'Line', 'LineSegments', 'LineLoop' ] ).onChange( createLine );
+	linesFolder.add( params, 'raycastThreshold', 0.001, 0.05, 0.001 ).name( 'threshold' ).onChange( v => {
+
+		raycaster.params.Line.threshold = v;
+
+	} );
 	linesFolder.add( params, 'useBVH' ).onChange( updateBVH );
 	linesFolder.add( params, 'strategy', { CENTER, AVERAGE, SAH } ).onChange( updateBVH );
 	linesFolder.add( params, 'indirect' ).onChange( updateBVH );
@@ -163,21 +164,39 @@ function generateCurve( segments ) {
 
 }
 
-function generateGeometry() {
+function generateGeometry( lineType ) {
 
 	const positions = [];
 	const colors = [];
 
 	const points = generateCurve( 1e6 );
 	const color = new THREE.Color();
-	for ( let i = 0; i < points.length - 1; i ++ ) {
+	const pushPoint = ( point, t ) => {
 
-		const p1 = points[ i ];
-		const t = i / ( points.length - 1 );
 		color.setHSL( t * 3, 1.0, 0.6 );
-
-		positions.push( p1.x, p1.y, p1.z );
+		positions.push( point.x, point.y, point.z );
 		colors.push( color.r, color.g, color.b );
+
+	};
+
+	if ( lineType === 'LineSegments' ) {
+
+		// LineSegments primitives are independent vertex pairs, so each
+		// curve segment contributes both of its endpoints.
+		for ( let i = 0; i < points.length - 1; i ++ ) {
+
+			pushPoint( points[ i ], i / ( points.length - 1 ) );
+			pushPoint( points[ i + 1 ], ( i + 1 ) / ( points.length - 1 ) );
+
+		}
+
+	} else {
+
+		for ( let i = 0; i < points.length - 1; i ++ ) {
+
+			pushPoint( points[ i ], i / ( points.length - 1 ) );
+
+		}
 
 	}
 
@@ -190,17 +209,49 @@ function generateGeometry() {
 
 }
 
+const lineTypes = {
+	Line: { object: THREE.Line, bvh: LineBVH },
+	LineSegments: { object: THREE.LineSegments, bvh: LineSegmentsBVH },
+	LineLoop: { object: THREE.LineLoop, bvh: LineLoopBVH },
+};
+
+function createLine() {
+
+	if ( line ) {
+
+		scene.remove( line, helper );
+		line.geometry.disposeBoundsTree();
+		line.geometry.dispose();
+		line.material.dispose();
+
+	}
+
+	const { object: LineObject } = lineTypes[ params.lineType ];
+	line = new LineObject( generateGeometry( params.lineType ), new THREE.LineBasicMaterial( {
+		vertexColors: true,
+		linewidth: 2,
+	} ) );
+
+	helper = new BVHHelper( line, params.displayDepth );
+	helper.displayParents = params.displayParents;
+
+	scene.add( line, helper );
+
+	updateBVH();
+
+}
+
 function updateBVH() {
 
 	if ( params.useBVH ) {
 
-		console.time( 'LineBVH' );
+		console.time( `${ params.lineType }BVH` );
 		line.geometry.computeBoundsTree( {
 			strategy: parseInt( params.strategy ),
 			indirect: params.indirect,
-			type: LineBVH,
+			type: lineTypes[ params.lineType ].bvh,
 		} );
-		console.timeEnd( 'LineBVH' );
+		console.timeEnd( `${ params.lineType }BVH` );
 
 	} else {
 
