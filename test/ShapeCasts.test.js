@@ -1057,3 +1057,20 @@ function runSuiteWithOptions( defaultOptions ) {
 	} );
 
 }
+
+it( 'leaves targets untouched outside the maximum distance', () => {
+
+	const geometry = new BufferGeometry().setFromPoints( [
+		new Vector3(), new Vector3( 2, 0, 0 ), new Vector3( 0, 2, 0 ),
+	] );
+	const tree = new _MeshBVH( geometry );
+	const a = { distance: 42 };
+	const b = { distance: 43 };
+	expect( tree.closestPointToPoint( new Vector3( 2, 2, 0 ), a, 0, 1 ) ).toBeNull();
+	const matrix = new Matrix4().makeTranslation( 0, 0, 2 );
+	expect( tree.closestPointToGeometry( geometry, matrix, a, b, 0, 1 ) ).toBeNull();
+	expect( a ).toEqual( { distance: 42 } );
+	expect( b ).toEqual( { distance: 43 } );
+	expect( tree.closestPointToGeometry( geometry, matrix, a, b, 0, 2 ).distance ).toBe( 2 );
+
+} );
