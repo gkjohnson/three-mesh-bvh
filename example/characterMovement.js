@@ -328,35 +328,12 @@ function updatePlayer( delta ) {
 
 	player.position.addScaledVector( playerVelocity, delta );
 
-	// move the player
-	const angle = controls.getAzimuthalAngle();
-	if ( fwdPressed ) {
-
-		tempVector.set( 0, 0, - 1 ).applyAxisAngle( upVector, angle );
-		player.position.addScaledVector( tempVector, params.playerSpeed * delta );
-
-	}
-
-	if ( bkdPressed ) {
-
-		tempVector.set( 0, 0, 1 ).applyAxisAngle( upVector, angle );
-		player.position.addScaledVector( tempVector, params.playerSpeed * delta );
-
-	}
-
-	if ( lftPressed ) {
-
-		tempVector.set( - 1, 0, 0 ).applyAxisAngle( upVector, angle );
-		player.position.addScaledVector( tempVector, params.playerSpeed * delta );
-
-	}
-
-	if ( rgtPressed ) {
-
-		tempVector.set( 1, 0, 0 ).applyAxisAngle( upVector, angle );
-		player.position.addScaledVector( tempVector, params.playerSpeed * delta );
-
-	}
+	// Normalize the combined input so walking diagonally doesn't increase the speed.
+	tempVector
+		.set( Number( rgtPressed ) - Number( lftPressed ), 0, Number( bkdPressed ) - Number( fwdPressed ) )
+		.normalize()
+		.applyAxisAngle( upVector, controls.getAzimuthalAngle() );
+	player.position.addScaledVector( tempVector, params.playerSpeed * delta );
 
 	player.updateMatrixWorld();
 
