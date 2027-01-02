@@ -64,11 +64,6 @@ export class ExtendedTriangle extends Triangle {
 		const satAxes = this.satAxes;
 		const satBounds = this.satBounds;
 
-		const axis0 = satAxes[ 0 ];
-		const sab0 = satBounds[ 0 ];
-		this.getNormal( axis0 );
-		sab0.setFromPoints( axis0, points );
-
 		const axis1 = satAxes[ 1 ];
 		const sab1 = satBounds[ 1 ];
 		axis1.subVectors( a, b );
@@ -87,54 +82,38 @@ export class ExtendedTriangle extends Triangle {
 		const lengthAB = axis1.length();
 		const lengthBC = axis2.length();
 		const lengthCA = axis3.length();
+		const maxLength = Math.max( lengthAB, lengthBC, lengthCA );
 
-		this.isDegenerateIntoPoint = false;
-		this.isDegenerateIntoSegment = false;
+		// the length of the cross product is the longest edge times the height over it
+		const axis0 = satAxes[ 0 ];
+		const sab0 = satBounds[ 0 ];
+		axis0.crossVectors( axis1, axis2 );
 
-		if ( lengthAB < ZERO_EPSILON ) {
+		const normalLength = axis0.length();
+		this.isDegenerateIntoPoint = maxLength < ZERO_EPSILON;
+		this.isDegenerateIntoSegment = ! this.isDegenerateIntoPoint && normalLength <= ZERO_EPSILON * maxLength;
 
-			if ( lengthBC < ZERO_EPSILON || lengthCA < ZERO_EPSILON ) {
+		if ( this.isDegenerateIntoPoint || this.isDegenerateIntoSegment ) {
 
-				this.isDegenerateIntoPoint = true;
+			axis0.set( 0, 0, 0 );
 
-			} else {
+		} else {
 
-				this.isDegenerateIntoSegment = true;
-				this.degenerateSegment.start.copy( a );
-				this.degenerateSegment.end.copy( c );
+			axis0.divideScalar( normalLength );
 
-			}
+		}
 
-		} else if ( lengthBC < ZERO_EPSILON ) {
+		sab0.setFromPoints( axis0, points );
 
-			if ( lengthCA < ZERO_EPSILON ) {
+		if ( this.isDegenerateIntoSegment ) {
 
-				this.isDegenerateIntoPoint = true;
-
-			} else {
-
-				this.isDegenerateIntoSegment = true;
-				this.degenerateSegment.start.copy( b );
-				this.degenerateSegment.end.copy( a );
-
-			}
-
-		} else if ( lengthCA < ZERO_EPSILON ) {
-
-			this.isDegenerateIntoSegment = true;
-			this.degenerateSegment.start.copy( c );
-			this.degenerateSegment.end.copy( b );
-
-		} else if ( axis0.lengthSq() === 0 ) {
-
-			// the points are distinct but on one line, so the longest edge covers the triangle
-			this.isDegenerateIntoSegment = true;
-			if ( lengthAB >= lengthBC && lengthAB >= lengthCA ) {
+			// the longest edge covers the triangle
+			if ( lengthAB === maxLength ) {
 
 				this.degenerateSegment.start.copy( a );
 				this.degenerateSegment.end.copy( b );
 
-			} else if ( lengthBC >= lengthCA ) {
+			} else if ( lengthBC === maxLength ) {
 
 				this.degenerateSegment.start.copy( b );
 				this.degenerateSegment.end.copy( c );
