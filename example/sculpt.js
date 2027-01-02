@@ -333,7 +333,6 @@ function performStroke( point, brushObject, brushOnly = false, accumulatedFields
 	const indexAttr = targetMesh.geometry.index;
 	const posAttr = targetMesh.geometry.attributes.position;
 	const normalAttr = targetMesh.geometry.attributes.normal;
-	const triangles = new Set();
 	const bvh = targetMesh.geometry.boundsTree;
 	bvh.shapecast( {
 
@@ -376,49 +375,24 @@ function performStroke( point, brushObject, brushOnly = false, accumulatedFields
 
 		},
 
-		intersectsTriangle: ( tri, index, contained ) => {
+		intersectsRange: ( offset, count, contained ) => {
 
-			const triIndex = index;
-			triangles.add( triIndex );
-			accumulatedTriangles.add( triIndex );
+			// Keep the full range for the normal update, even for partially intersected leaves.
+			const end = offset + count;
+			for ( let i = offset; i < end; i ++ ) {
 
-			const i3 = 3 * index;
-			const a = i3 + 0;
-			const b = i3 + 1;
-			const c = i3 + 2;
-			const va = indexAttr.getX( a );
-			const vb = indexAttr.getX( b );
-			const vc = indexAttr.getX( c );
-			if ( contained ) {
+				accumulatedTriangles.add( i );
 
-				indices.add( va );
-				indices.add( vb );
-				indices.add( vc );
+			}
 
-				accumulatedIndices.add( va );
-				accumulatedIndices.add( vb );
-				accumulatedIndices.add( vc );
+			// Read the indices directly so contained ranges need no triangle or position data.
+			for ( let i = 3 * offset; i < 3 * end; i ++ ) {
 
-			} else {
+				const index = indexAttr.getX( i );
+				if ( contained || sphere.containsPoint( tempVec.fromBufferAttribute( posAttr, index ) ) ) {
 
-				if ( sphere.containsPoint( tri.a ) ) {
-
-					indices.add( va );
-					accumulatedIndices.add( va );
-
-				}
-
-				if ( sphere.containsPoint( tri.b ) ) {
-
-					indices.add( vb );
-					accumulatedIndices.add( vb );
-
-				}
-
-				if ( sphere.containsPoint( tri.c ) ) {
-
-					indices.add( vc );
-					accumulatedIndices.add( vc );
+					indices.add( index );
+					accumulatedIndices.add( index );
 
 				}
 
